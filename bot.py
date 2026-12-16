@@ -67,7 +67,7 @@ def send_daily_notification():
 # SCHEDULER SETUP (இந்திய நேரம் இரவு 9:30 PM)
 ist = pytz.timezone('Asia/Kolkata')
 scheduler = BackgroundScheduler(timezone=ist)
-scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
+scheduler.add_job(send_daily_notification, 'cron', hour=15, minute=45)
 scheduler.start()
 
 # START COMMAND
