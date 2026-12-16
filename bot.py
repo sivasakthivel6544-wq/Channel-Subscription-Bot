@@ -1,4 +1,5 @@
 import io
+import OS
 import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 import qrcode
