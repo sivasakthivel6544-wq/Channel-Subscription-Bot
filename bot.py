@@ -7,6 +7,7 @@ from flask import Flask
 from threading import Thread
 from apscheduler.schedulers.background import BackgroundScheduler
 import pytz
+from pymongo import MongoClient
 
 # RENDER KEEP-ALIVE SERVER
 app = Flask('')
@@ -31,34 +32,36 @@ BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourdownloadlink.c
 DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/image.jpg')
 DAILY_CAPTION = "இன்றைய சிறப்புப் பதிவு! 🔥"
 
-bot = telebot.TeleBot(BOT_TOKEN)
-USERS_FILE = 'users.txt'
+# MONGO DB SETUP
+MONGO_URI = os.getenv('MONGO_URI')
+client = MongoClient(MONGO_URI)
+db = client['bot_database']
+users_collection = db['users']
 
-# பயனர்களின் Chat ID-ஐ சேமிக்கும் ஃபங்க்ஷன்
+bot = telebot.TeleBot(BOT_TOKEN)
+
+# பயனர்களின் Chat ID-ஐ MongoDB-யில் சேமிக்கும் ஃபங்க்ஷன்
 def save_user(chat_id):
     chat_id_str = str(chat_id)
-    if not os.path.exists(USERS_FILE):
-        with open(USERS_FILE, 'w') as f:
-            f.write(chat_id_str + '\n')
-        return
-    with open(USERS_FILE, 'r') as f:
-        users = f.read().splitlines()
-    if chat_id_str not in users:
-        with open(USERS_FILE, 'a') as f:
-            f.write(chat_id_str + '\n')
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {'$setOnInsert': {'chat_id': chat_id_str}},
+        upsert=True
+    )
 
 # தினமும் இரவு 9:30 மணிக்கு அனைவருக்கும் படம் அனுப்பும் ஃபங்க்ஷன்
 def send_daily_notification():
-    if not os.path.exists(USERS_FILE):
-        return
+    users_cursor = users_collection.find()
+    users = list(users_cursor)
     
-    with open(USERS_FILE, 'r') as f:
-        users = f.read().splitlines()
+    if not users:
+        return
 
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("Buy Now", callback_data="buy_now"))
 
-    for user_id in users:
+    for user in users:
+        user_id = user['chat_id']
         try:
             bot.send_photo(user_id, DAILY_IMAGE_URL, caption=DAILY_CAPTION, reply_markup=markup)
         except Exception as e:
@@ -67,7 +70,7 @@ def send_daily_notification():
 # SCHEDULER SETUP (இந்திய நேரம் இரவு 9:30 PM)
 ist = pytz.timezone('Asia/Kolkata')
 scheduler = BackgroundScheduler(timezone=ist)
-scheduler.add_job(send_daily_notification, 'cron', hour=16, minute=10)
+scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
 scheduler.start()
 
 # START COMMAND
