@@ -49,6 +49,14 @@ def save_user(chat_id):
         upsert=True
     )
 
+# பொதுவான பட்டன் அமைப்பு (மூன்று பட்டன்களும் தனித்தனி வரிசையில்)
+def get_main_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now"))
+    markup.add(InlineKeyboardButton("📹 Demo Videos", url=WEBSITE_URL))
+    markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    return markup
+
 # தினமும் இரவு 9:30 மணிக்கு அனைவருக்கும் படம் அனுப்பும் ஃபங்க்ஷன்
 def send_daily_notification():
     print("Daily job started")
@@ -59,8 +67,7 @@ def send_daily_notification():
     if not users:
         return
 
-    markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("Buy Now", callback_data="buy_now"))
+    markup = get_main_markup()
 
     for user in users:
         user_id = user['chat_id']
@@ -88,12 +95,7 @@ def test_handler(message):
 def start_handler(message):
     save_user(message.chat.id)
     
-    markup = InlineKeyboardMarkup()
-    markup.add(
-        InlineKeyboardButton("Buy Now", callback_data="buy_now"),
-        InlineKeyboardButton("Demo", url=WEBSITE_URL)
-    )
-    markup.add(InlineKeyboardButton("Contact Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    markup = get_main_markup()
 
     caption = (
         "உங்கள் புத்தகத் தலைப்பு மற்றும் விவரங்கள் இங்கே.\n\n"
@@ -140,4 +142,3 @@ if __name__ == '__main__':
     bot.remove_webhook()
     print("Bot is running...")
     bot.polling(none_stop=True)
-
