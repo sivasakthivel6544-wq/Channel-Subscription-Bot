@@ -103,7 +103,7 @@ def start_handler(message):
         "கட்டணம் செலுத்தி உடனடியாகத் தரவிறக்கம் செய்யுங்கள்."
     )
     
-    bot.send_photo(message.chat.id, 'https://via.placeholder.com/600x400?text=Your+Image+Here', caption=caption, reply_markup=markup)
+    bot.send_photo(message.chat.id, 'https://ibb.co/SXMFR2C7', caption=caption, reply_markup=markup)
 
 # BUY NOW - QR GENERATION
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now")
