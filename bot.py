@@ -51,8 +51,10 @@ def save_user(chat_id):
 
 # தினமும் இரவு 9:30 மணிக்கு அனைவருக்கும் படம் அனுப்பும் ஃபங்க்ஷன்
 def send_daily_notification():
+    print("Daily job started")
     users_cursor = users_collection.find()
     users = list(users_cursor)
+    print(f"Users found: {len(users)}")
     
     if not users:
         return
@@ -64,14 +66,22 @@ def send_daily_notification():
         user_id = user['chat_id']
         try:
             bot.send_photo(user_id, DAILY_IMAGE_URL, caption=DAILY_CAPTION, reply_markup=markup)
+            print(f"Sent to {user_id}")
         except Exception as e:
             print(f"Failed to send to {user_id}: {e}")
 
 # SCHEDULER SETUP (இந்திய நேரம் இரவு 9:30 PM)
 ist = pytz.timezone('Asia/Kolkata')
 scheduler = BackgroundScheduler(timezone=ist)
-scheduler.add_job(send_daily_notification, 'cron', hour=17, minute=25)
+scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
 scheduler.start()
+
+# TEST COMMAND (டெஸ்ட் முடிந்ததும் நீக்கவும்)
+@bot.message_handler(commands=['test'])
+def test_handler(message):
+    print("Test command received")
+    send_daily_notification()
+    bot.reply_to(message, "Test notification sent!")
 
 # START COMMAND
 @bot.message_handler(commands=['start'])
@@ -130,3 +140,4 @@ if __name__ == '__main__':
     bot.remove_webhook()
     print("Bot is running...")
     bot.polling(none_stop=True)
+```
