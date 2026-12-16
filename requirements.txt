@@ -4,3 +4,4 @@ apscheduler
 flask
 qrcode
 pillow
+pytz
