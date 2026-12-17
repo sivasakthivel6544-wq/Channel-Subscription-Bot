@@ -140,8 +140,8 @@ def handle_buy_now(call):
 def handle_photo(message):
     save_user(message.chat.id)
     reply_text = (
-        f"நன்றி! உங்கள் கட்டணம் சரிபார்க்கப்பட்டது.\n\n"
-        f"புத்தகத்தைத் தரவிறக்கம் செய்யக் கீழ்வரும் லிங்கைப் பயன்படுத்துங்கள்:\n{BOOK_DOWNLOAD_LINK}"
+        f"15 Groups inside  Main Group-1.\n\n"
+        f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
     )
     bot.reply_to(message, reply_text)
 
