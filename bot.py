@@ -121,13 +121,13 @@ def handle_buy_now(call):
     bio.seek(0)
     
     caption = (
-        f"💳 Complete Your Payment.\n"
+        f"💳 Complete Your Payment.₹-299\n"
         f"UPI ID: {UPI_ID}\n\n"
         f"📲 Scan the QR above with any UPI app (Paytm, GPay, PhonePe…)..\n\n"
         f"📱 On this same phone? Screenshot the QR → open your UPI app → Scan → upload from gallery.\n\n"
         f"✅ After Payment Send your payment screenshot — our system verifies it automatically and Send Group Links.\n"
         f"_____________________________\n\n"
-        f"💳  கட்டணத்தை முடிக்க,\n\n"
+        f"💳  கட்டணத்தை முடிக்க,₹-299\n\n"
         f"📱 ஏதேனும் ஒரு UPI ஆப் மூலம் மேலே உள்ள QR குறியீட்டை ஸ்கேன் செய்யுங்கள்.\n\n"
         f"📱 இதே போனில் செய்கிறீர்கள் என்றால், ஸ்கிரீன்ஷாட் எடுத்து, உங்கள் UPI ஆப்பைத் திறந்து, ஸ்கேன் செய்து கேலரியில் இருந்து பதிவேற்றவும்.\n\n"
         f" ✅ பணம் செலுத்திய பிறகு, அந்த ஸ்கிரீன்ஷாட்டை அனுப்பவும்; எங்கள் சிஸ்டம் அதைத் தானாகவே சரிபார்த்து, குழு இணைப்புகளை அனுப்பும்\n"
