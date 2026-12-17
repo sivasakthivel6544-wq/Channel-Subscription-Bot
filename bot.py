@@ -98,11 +98,12 @@ def start_handler(message):
     markup = get_main_markup()
 
     caption = (
-        "உங்கள் புத்தகத் தலைப்பு மற்றும் விவரங்கள் இங்கே.\n\n"
-        "சிறப்பம்சங்கள்:\n"
-        "- எளிமையான விளக்கம்\n"
-        "- முழுமையான பயிற்சி\n\n"
-        "கட்டணம் செலுத்தி உடனடியாகத் தரவிறக்கம் செய்யுங்கள்."
+        "👉 To buy immediately, click the Buy Now 💸 button.\n"
+        "👉 To watch demo videos, click Demo Video🎥.\n"
+        "👉 If you would like to speak with me directly, click Message Admin 💬.\n\n"
+        "👉 உடனே வாங்க, Buy Now 💸 பட்டனை கிளிக் செய்யவும்.\n"
+        "👉 டெமோ வீடியோக்களைப் பார்க்க, Demo Video🎥 பட்டனை கிளிக் செய்யவும்.\n"
+        "👉 என்னிடம் நேரடியாகப் பேச விரும்பினால், Message Admin 💬 பட்டனை கிளிக் செய்யவும்."
     )
     
     bot.send_photo(message.chat.id, 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg', caption=caption, reply_markup=markup)
