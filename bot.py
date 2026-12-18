@@ -32,7 +32,7 @@ WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://yourwebsite.com')
 BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourdownloadlink.com')
 DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/image.jpg')
 ADMIN_CHAT_ID = os.getenv('ADMIN_CHAT_ID')
-DAILY_CAPTION = "இன்றைய சிறப்புப் பதிவு! 🔥"
+DAILY_CAPTION = "📌 Group Demo Live Video Call confirmation  Message Admin"
 
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
