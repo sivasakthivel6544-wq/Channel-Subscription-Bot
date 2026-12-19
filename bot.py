@@ -1,132 +1,447 @@
-import asyncio
-import logging
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ApplicationBuilder, ContextTypes, CallbackQueryHandler
+import io
+import os
+import time
+import queue
+import itertools
+from datetime import datetime, timedelta
+import telebot
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+from telebot.apihelper import ApiTelegramException
+import qrcode
+from flask import Flask
+from threading import Thread
+from apscheduler.schedulers.background import BackgroundScheduler
+import pytz
 from pymongo import MongoClient
 
-# Logging setup
-logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    level=logging.INFO
+# RENDER KEEP-ALIVE SERVER
+app = Flask('')
+
+@app.route('/')
+def home():
+    return "Bot is running healthy!"
+
+def run_web():
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host='0.0.0.0', port=port)
+
+def keep_alive():
+    Thread(target=run_web, daemon=True).start()
+
+# ==========================================
+# CONFIGURATION (Render Environment Variables)
+# ==========================================
+BOT_TOKEN = os.getenv('BOT_TOKEN')
+UPI_ID = os.getenv('UPI_ID', 'your_upi_id@upi')
+CONTACT_USERNAME = os.getenv('CONTACT_USERNAME', 'your_username')
+WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://yourwebsite.com')
+ADMIN_CHAT_ID = os.getenv('ADMIN_CHAT_ID')
+
+# Group 1 Settings
+BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourgroup1link.com')
+DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/image.jpg')
+DAILY_CAPTION = "📌 Group Demo Live Video Call confirmation  Message Admin"
+
+# Group 2 Settings (புதிதாக சேர்க்கப்பட்டது)
+GROUP2_LINK = os.getenv('GROUP2_LINK', 'https://yourgroup2link.com')
+GROUP2_IMAGE_URL = os.getenv('GROUP2_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
+GROUP2_PRICE = os.getenv('GROUP2_PRICE', '299')
+GROUP2_CAPTION = (
+    "🔥 Special Offer: Join Group 2!\n\n"
+    "நீங்கள் குரூப் 1-ல் இணைந்து 2 நாட்கள் ஆகிவிட்டது.\n"
+    "இப்போது குரூப் 2-ல் இணைய உடனே 'Buy Now' பட்டனை கிளிக் செய்யவும்."
 )
 
-# MongoDB setup
-MONGO_URI = "YOUR_MONGO_URI"
+# MONGO DB SETUP
+MONGO_URI = os.getenv('MONGO_URI')
 client = MongoClient(MONGO_URI)
-db = client['your_database_name']
-users_col = db['your_collection_name']
+db = client['bot_database']
+users_collection = db['users']
 
-# Bot Token
-BOT_TOKEN = "YOUR_BOT_TOKEN"
+ist = pytz.timezone('Asia/Kolkata')
+bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
 
-# Priority Queue setup for rate limiting (25 msg/sec)
-class PriorityQueue:
-    def __init__(self):
-        self._queue = asyncio.PriorityQueue()
+# ==========================================
+# GLOBAL PRIORITY QUEUE (25 messages/second)
+# ==========================================
+send_queue = queue.PriorityQueue()
+_counter = itertools.count()
+MIN_INTERVAL = 1.0 / 25.0  # 0.04s per message (Max 25 msg/sec)
 
-    async def add(self, priority, coro):
-        await self._queue.put((priority, asyncio.create_task(coro)))
+def queue_worker():
+    """ஒட்டுமொத்த பாட்டுக்கும் நொடிக்கு 25 மெசேஜ் வரம்புடன் முன்னுரிமை அடிப்படையில் அனுப்பும்"""
+    last_sent_time = 0.0
+    while True:
+        priority, count, func, args, kwargs = send_queue.get()
+        try:
+            now = time.time()
+            elapsed = now - last_sent_time
+            if elapsed < MIN_INTERVAL:
+                time.sleep(MIN_INTERVAL - elapsed)
 
-    async def worker(self, bot):
-        while True:
-            priority, task = await self._queue.get()
-            try:
-                await task
-            except Exception as e:
-                logging.error(f"Error executing task: {e}")
-            finally:
-                self._queue.task_done()
-                # Rate limit pacing
-                await asyncio.sleep(1 / 25)
+            func(*args, **kwargs)
+            last_sent_time = time.time()
+        except ApiTelegramException as e:
+            if e.error_code == 403:
+                print(f"[BLOCKED 403] User blocked the bot. Skipping.")
+            else:
+                print(f"[Telegram API Error {e.error_code}]: {e.description}")
+        except Exception as e:
+            print(f"[Queue Send Error]: {e}")
+        finally:
+            send_queue.task_done()
 
-queue = PriorityQueue()
+def enqueue_task(func, *args, priority=2, **kwargs):
+    """
+    priority=1 : High (Start, Buy Now, Payment Screenshot & Links)
+    priority=2 : Normal (Stats, Admin Alerts, Settings)
+    priority=3 : Low (Daily Broadcast Reminders & Group 2 Offers)
+    """
+    send_queue.put((priority, next(_counter), func, args, kwargs))
 
-async def send_message_with_retry(bot, chat_id, text, reply_markup=None):
-    try:
-        await bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
-    except Exception as e:
-        if "403" in str(e) or "bot was blocked" in str(e).lower():
-            logging.info(f"User {chat_id} blocked the bot. Removing from DB.")
-            users_col.delete_one({"_id": chat_id})
-        else:
-            logging.error(f"Failed to send to {chat_id}: {e}")
+Thread(target=queue_worker, daemon=True).start()
 
-async def handle_buy_group_1(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    chat_id = query.from_user.id
-
-    # 10 second artificial delay with verification message
-    status_msg = await query.edit_message_text(text="Verifying screenshot ⏳⌛⏳")
-    await asyncio.sleep(10)
-    await context.bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
-
-    # Send first group link
-    await send_message_with_retry(context.bot, chat_id, "Here is your Group 1 Link: https://t.me/your_group1_link")
-    
-    # Mark in DB
-    users_col.update_one({"_id": chat_id}, {"$set": {"link_sent": True}}, upsert=True)
-
-async def delayed_group_2_dispatch(bot, chat_id):
-    await asyncio.sleep(600)  # 10 minutes delay
-    
-    keyboard = [
-        [InlineKeyboardButton("இப்போது வாங்க", callback_data="buy_group_2")],
-        [InlineKeyboardButton("நிர்வாகியைத் தொடர்பு கொள்ள", url="https://t.me/your_admin")],
-        [InlineKeyboardButton("அறிவிப்புகளை நிறுத்த", callback_data="off_reminder")]
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    
-    # Send Group 2 info with updated Tamil caption and buttons
-    await send_message_with_retry(
-        bot, 
-        chat_id, 
-        "இரண்டாவது குழுவின் விவரங்கள் மற்றும் கட்டணத்திற்கான க்யூஆர் கோடு.", 
-        reply_markup=reply_markup
+# ==========================================
+# DATABASE FUNCTIONS
+# ==========================================
+def save_user(chat_id):
+    chat_id_str = str(chat_id)
+    today_date = datetime.now(ist).strftime('%Y-%m-%d')
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {
+            '$setOnInsert': {
+                'chat_id': chat_id_str,
+                'link_sent': False,
+                'reminder_disabled': False,
+                'group2_link_sent': False,
+                'group2_reminder_disabled': False,
+                'payment_stage': 'group1',
+                'start_date': today_date
+            }
+        },
+        upsert=True
     )
 
-async def handle_buy_group_2(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    chat_id = query.from_user.id
+# MARKUPS (பட்டன் அமைப்புகள்)
+def get_main_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now"))
+    markup.add(InlineKeyboardButton("📹 Demo Videos", url=WEBSITE_URL))
+    markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    return markup
 
-    # Processing delay before sending the link
-    status_msg = await query.edit_message_text(text="Verifying screenshot for Group 2 ⏳")
-    await asyncio.sleep(10)
-    await context.bot.delete_message(chat_id=chat_id, message_id=status_msg.message_id)
+def get_reminder_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now"))
+    markup.add(InlineKeyboardButton("📹 Demo Videos", url=WEBSITE_URL))
+    markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    markup.add(InlineKeyboardButton("🔕 Turn Off Reminders", callback_data="disable_reminder"))
+    return markup
 
-    # Send Group 2 link
-    await send_message_with_retry(context.bot, chat_id, "Here is your Group 2 Link: https://t.me/your_group2_link")
+# குரூப் 2-க்கான 3 பட்டன்கள்
+def get_group2_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("💸 இப்போது வாங்க (Buy Now)", callback_data="buy_now_group2"))
+    markup.add(InlineKeyboardButton("💬 நிர்வாகியைத் தொடர்பு கொள்ள (Message Admin)", url=f"https://t.me/{CONTACT_USERNAME}"))
+    markup.add(InlineKeyboardButton("🔕 அறிவிப்புகளை நிறுத்த (Stop Notifications)", callback_data="stop_group2_notif"))
+    return markup
+
+# ==========================================
+# DAILY NOTIFICATION JOBS
+# ==========================================
+def send_daily_notification():
+    print("Daily job started")
+    today_dt = datetime.now(ist).date()
+
+    # 1. குரூப் 1 வாங்காதவர்களுக்கான தினசரி ரிமைண்டர்
+    query_g1 = {
+        'link_sent': {'$ne': True},
+        'reminder_disabled': {'$ne': True}
+    }
+    users_g1 = list(users_collection.find(query_g1))
+    print(f"Eligible users for Group 1 reminder: {len(users_g1)}")
     
-    # Update DB to record Group 2 link sent
-    users_col.update_one({"_id": chat_id}, {"$set": {"group_2_link_sent": True}})
+    markup_g1 = get_reminder_markup()
+    for user in users_g1:
+        enqueue_task(
+            bot.send_photo,
+            user['chat_id'],
+            DAILY_IMAGE_URL,
+            caption=DAILY_CAPTION,
+            reply_markup=markup_g1,
+            priority=3
+        )
 
-async def handle_off_reminder(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    chat_id = query.from_user.id
+    # 2. குரூப் 1 வாங்கி 2 நாட்கள் ஆனவர்களுக்கான குரூப் 2 ஆஃபர்
+    query_g2 = {
+        'link_sent': True,
+        'group2_link_sent': {'$ne': True},
+        'group2_reminder_disabled': {'$ne': True}
+    }
+    users_g2 = list(users_collection.find(query_g2))
+    markup_g2 = get_group2_markup()
+    g2_count = 0
 
-    # Update status without stopping bot
-    users_col.update_one({"_id": chat_id}, {"$set": {"reminders_off": True}})
-    await query.edit_message_text(text="Reminder notifications for Group 2 have been turned off.")
+    for user in users_g2:
+        p_date_str = user.get('purchase_date')
+        if not p_date_str:
+            continue
+        try:
+            p_date = datetime.strptime(p_date_str, '%Y-%m-%d').date()
+            if (today_dt - p_date).days >= 2:
+                enqueue_task(
+                    bot.send_photo,
+                    user['chat_id'],
+                    GROUP2_IMAGE_URL,
+                    caption=GROUP2_CAPTION,
+                    reply_markup=markup_g2,
+                    priority=3
+                )
+                g2_count += 1
+        except Exception as e:
+            print(f"Date parse error for user {user.get('chat_id')}: {e}")
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_user.id
-    keyboard = [[InlineKeyboardButton("Buy Now", callback_data="buy_group_1")]]
-    reply_markup = InlineKeyboardMarkup(keyboard)
+    print(f"Eligible users for Group 2 offer: {g2_count}")
+
+# SCHEDULER SETUP (இந்திய நேரம் இரவு 9:30 PM)
+scheduler = BackgroundScheduler(timezone=ist)
+scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
+scheduler.start()
+
+# ==========================================
+# COMMAND HANDLERS
+# ==========================================
+@bot.message_handler(commands=['test'])
+def test_handler(message):
+    print("Test command received")
+    send_daily_notification()
+    enqueue_task(bot.reply_to, message, "Test notification queued (Group 1 & Group 2)!", priority=2)
+
+@bot.message_handler(commands=['stats'])
+def stats_handler(message):
+    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
+        return
+    today_date = datetime.now(ist).strftime('%Y-%m-%d')
+
+    today_starts = users_collection.count_documents({'start_date': today_date})
+    total_starts = users_collection.count_documents({})
+
+    today_g1_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': today_date})
+    total_g1_sales = users_collection.count_documents({'link_sent': True})
+
+    today_g2_sales = users_collection.count_documents({'group2_link_sent': True, 'group2_purchase_date': today_date})
+    total_g2_sales = users_collection.count_documents({'group2_link_sent': True})
+
+    stats_msg = (
+        f"📊 Bot & Sales Report:\n\n"
+        f"📈 BOT STARTS:\n"
+        f"✅ Today: {today_starts}\n"
+        f"🏆 Total Starts: {total_starts}\n\n"
+        f"🛒 GROUP 1 SALES:\n"
+        f"✅ Today ({today_date}): {today_g1_sales}\n"
+        f"🏆 Total Group 1 Buyers: {total_g1_sales}\n\n"
+        f"🔥 GROUP 2 SALES:\n"
+        f"✅ Today ({today_date}): {today_g2_sales}\n"
+        f"🏆 Total Group 2 Buyers: {total_g2_sales}"
+    )
+    enqueue_task(bot.reply_to, message, stats_msg, priority=2)
+
+@bot.message_handler(commands=['start'])
+def start_handler(message):
+    save_user(message.chat.id)
+    markup = get_main_markup()
+
+    caption = (
+        "👉 To buy immediately, click the 'Buy Now 💸' button.\n"
+        "👉 To watch demo videos, click 'Demo Video🎥'.\n"
+        "👉 If you would like to speak with me directly, click 'Message Admin 💬'.\n\n"
+        "👉 உடனே வாங்க, 'Buy Now 💸' பட்டனை கிளிக் செய்யவும்.\n"
+        "👉 டெமோ வீடியோக்களைப் பார்க்க, 'Demo Video🎥' பட்டனை கிளிக் செய்யவும்.\n"
+        "👉 என்னிடம் நேரடியாகப் பேச விரும்பினால், 'Message Admin 💬' பட்டனை கிளிக் செய்யவும்."
+    )
     
-    await send_message_with_retry(context.bot, chat_id, "Welcome! Click below to join Group 1.", reply_markup=reply_markup)
+    enqueue_task(
+        bot.send_photo,
+        message.chat.id,
+        'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg',
+        caption=caption,
+        reply_markup=markup,
+        priority=1
+    )
+
+# ==========================================
+# CALLBACK HANDLERS (QR & BUTTONS)
+# ==========================================
+def send_qr_code(chat_id, price):
+    upi_link = f"upi://pay?pa={UPI_ID}"
+    img = qrcode.make(upi_link)
+    bio = io.BytesIO()
+    bio.name = 'qr_code.png'
+    img.save(bio, 'PNG')
+    bio.seek(0)
+    
+    caption = (
+        f"💳 Complete Your Payment. ₹-{price}\n"
+        f"UPI ID: {UPI_ID}\n\n"
+        f"📲 Scan the QR above with any UPI app (Paytm, GPay, PhonePe…)..\n\n"
+        f"📱 On this same phone? Screenshot the QR → open your UPI app → Scan → upload from gallery.\n\n"
+        f"✅ After Payment Send your payment screenshot — our system verifies it automatically and Send Group Links.\n"
+        f"_________\n\n"
+        f"💳 கட்டணத்தை முடிக்க, ₹-{price}\n\n"
+        f"📱 ஏதேனும் ஒரு UPI ஆப் மூலம் மேலே உள்ள QR குறியீட்டை ஸ்கேன் செய்யுங்கள்.\n\n"
+        f"📱 இதே போனில் செய்கிறீர்கள் என்றால், ஸ்கிரீன்ஷாட் எடுத்து, உங்கள் UPI ஆப்பைத் திறந்து, ஸ்கேன் செய்து கேலரியில் இருந்து பதிவேற்றவும்.\n\n"
+        f"✅ பணம் செலுத்திய பிறகு, அந்த ஸ்கிரீன்ஷாட்டை அனுப்பவும்; எங்கள் சிஸ்டம் அதைத் தானாகவே சரிபார்த்து, குழு இணைப்புகளை அனுப்பும்\n"
+    )
+    enqueue_task(bot.send_photo, chat_id, bio, caption=caption, priority=1)
+
+# Group 1 Buy Now
+@bot.callback_query_handler(func=lambda call: call.data == "buy_now")
+def handle_buy_now(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    chat_id_str = str(call.message.chat.id)
+    users_collection.update_one({'_id': chat_id_str}, {'$set': {'payment_stage': 'group1'}}, upsert=True)
+    send_qr_code(call.message.chat.id, "299")
+
+# Group 2 Buy Now
+@bot.callback_query_handler(func=lambda call: call.data == "buy_now_group2")
+def handle_buy_now_group2(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    chat_id_str = str(call.message.chat.id)
+    users_collection.update_one({'_id': chat_id_str}, {'$set': {'payment_stage': 'group2'}}, upsert=True)
+    send_qr_code(call.message.chat.id, GROUP2_PRICE)
+
+# Turn off Group 1 Reminders
+@bot.callback_query_handler(func=lambda call: call.data == "disable_reminder")
+def handle_disable_reminder(call):
+    chat_id_str = str(call.message.chat.id)
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {'$set': {'reminder_disabled': True}},
+        upsert=True
+    )
+    try:
+        bot.answer_callback_query(call.id, "Reminders turned off!", show_alert=True)
+    except Exception:
+        pass
+
+    enqueue_task(
+        bot.send_message,
+        call.message.chat.id,
+        "🔕 தினசரி ரிமைண்டர்கள் நிறுத்தப்பட்டுள்ளன.\n(Daily reminders have been turned off.)",
+        priority=2
+    )
+
+# Stop Group 2 Notifications
+@bot.callback_query_handler(func=lambda call: call.data == "stop_group2_notif")
+def handle_stop_group2_notif(call):
+    chat_id_str = str(call.message.chat.id)
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {'$set': {'group2_reminder_disabled': True}},
+        upsert=True
+    )
+    try:
+        bot.answer_callback_query(call.id, "Group 2 notifications turned off!", show_alert=True)
+    except Exception:
+        pass
+
+    enqueue_task(
+        bot.send_message,
+        call.message.chat.id,
+        "🔕 குரூப் 2 அறிவிப்புகள் நிறுத்தப்பட்டுள்ளன.\n(Group 2 notifications have been turned off.)",
+        priority=2
+    )
+
+# ==========================================
+# DELAYED LINK SENDER (10 SECONDS WAIT)
+# ==========================================
+def process_payment_after_delay(message, chat_id_str, today_date, current_time):
+    time.sleep(10)
+
+    user = users_collection.find_one({'_id': chat_id_str}) or {}
+    stage = user.get('payment_stage', 'group1')
+
+    # ஏற்கனவே குரூப் 1 வாங்கியிருந்தால் அல்லது payment_stage == 'group2' ஆக இருந்தால் குரூப் 2 லிங்க் அனுப்பப்படும்
+    is_group2 = (stage == 'group2') or (user.get('link_sent') is True and user.get('group2_link_sent') is not True)
+
+    if is_group2:
+        users_collection.update_one(
+            {'_id': chat_id_str},
+            {
+                '$set': {
+                    'chat_id': chat_id_str,
+                    'group2_link_sent': True,
+                    'group2_purchase_date': today_date,
+                    'group2_purchase_time': current_time
+                }
+            },
+            upsert=True
+        )
+        reply_text = (
+            f"🔥 Welcome to Main Group-2!\n\n"
+            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP2_LINK}"
+        )
+        purchase_title = "🔥 New Group 2 Purchase (Link Sent)!"
+    else:
+        users_collection.update_one(
+            {'_id': chat_id_str},
+            {
+                '$set': {
+                    'chat_id': chat_id_str,
+                    'link_sent': True,
+                    'purchase_date': today_date,
+                    'purchase_time': current_time
+                },
+                '$setOnInsert': {
+                    'reminder_disabled': False,
+                    'group2_link_sent': False,
+                    'group2_reminder_disabled': False
+                }
+            },
+            upsert=True
+        )
+        reply_text = (
+            f"15 Groups inside Main Group-1.\n\n"
+            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
+        )
+        purchase_title = "🛒 New Book Purchase - Group 1 (Link Sent)!"
+
+    enqueue_task(bot.reply_to, message, reply_text, priority=1)
+
+    if ADMIN_CHAT_ID:
+        username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
+        admin_msg = (
+            f"{purchase_title}\n\n"
+            f"🆔 User ID: {chat_id_str}\n"
+            f"👤 Username: {username}\n"
+            f"📅 Date & Time: {current_time}"
+        )
+        enqueue_task(bot.send_message, ADMIN_CHAT_ID, admin_msg, parse_mode="Markdown", priority=2)
+
+# HANDLE PHOTO
+@bot.message_handler(content_types=['photo'])
+def handle_photo(message):
+    chat_id_str = str(message.chat.id)
+    today_date = datetime.now(ist).strftime('%Y-%m-%d')
+    current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
+
+    enqueue_task(bot.reply_to, message, "Verifying screenshot ⏳⌛⏳", priority=1)
+
+    Thread(
+        target=process_payment_after_delay,
+        args=(message, chat_id_str, today_date, current_time),
+        daemon=True
+    ).start()
 
 if __name__ == '__main__':
-    application = ApplicationBuilder().token(BOT_TOKEN).build()
-    bot = application.bot
-
-    # Start queue worker
-    asyncio.create_task(queue.worker(bot))
-
-    # Handlers
-    application.add_handler(CallbackQueryHandler(handle_buy_group_1, pattern="^buy_group_1$"))
-    application.add_handler(CallbackQueryHandler(handle_buy_group_2, pattern="^buy_group_2$"))
-    application.add_handler(CallbackQueryHandler(handle_off_reminder, pattern="^off_reminder$"))
-
-    application.run_polling()
+    keep_alive()
+    bot.remove_webhook()
+    print("Bot is running...")
+    bot.infinity_polling(timeout=10, long_polling_timeout=5)
