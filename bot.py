@@ -1,3 +1,4 @@
+import io
 import os
 import time
 import queue
@@ -223,38 +224,45 @@ def stats_handler(message):
         return
 
     today_dt = datetime.now(ist)
-    today_date = today_dt.strftime('%Y-%m-%d')
 
-    stats_msg = f"📊 Bot & Sales Report ({today_date}):\n\n"
+    starts_lines = []
+    g1_lines = []
+    g2_lines = []
 
-    # கடந்த 5 நாட்களுக்கான ரிப்போர்ட் (இன்று + நேற்று + முந்தைய 3 நாட்கள்)
     for i in range(5):
         d = today_dt - timedelta(days=i)
         d_str = d.strftime('%Y-%m-%d')
-        
+
+        starts = users_collection.count_documents({'start_date': d_str})
         g1_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': d_str})
         g2_sales = users_collection.count_documents({'group2_link_sent': True, 'group2_purchase_date': d_str})
-        starts = users_collection.count_documents({'start_date': d_str})
-        
-        if i == 0:
-            day_label = "🟢 Today"
-        elif i == 1:
-            day_label = "🟡 Yesterday"
-        else:
-            day_label = f"📅 {d_str}"
-            
-        stats_msg += f"{day_label} - Starts: {starts} | G1: {g1_sales} | G2: {g2_sales}\n"
 
-    # மொத்த விற்பனை மற்றும் தொடக்கங்கள்
+        if i == 0:
+            label = f"Today ({d_str})"
+        elif i == 1:
+            label = f"Yesterday ({d_str})"
+        else:
+            label = d_str
+
+        starts_lines.append(f"✅ {label}: {starts}")
+        g1_lines.append(f"✅ {label}: {g1_sales}")
+        g2_lines.append(f"✅ {label}: {g2_sales}")
+
     total_starts = users_collection.count_documents({})
     total_g1_sales = users_collection.count_documents({'link_sent': True})
     total_g2_sales = users_collection.count_documents({'group2_link_sent': True})
 
-    stats_msg += (
-        f"\n🏆 TOTAL STATS:\n"
-        f"✅ Total Starts: {total_starts}\n"
-        f"🛒 Total Group 1 Buyers: {total_g1_sales}\n"
-        f"🔥 Total Group 2 Buyers: {total_g2_sales}"
+    stats_msg = (
+        f"📊 Bot & Sales Report:\n\n"
+        f"📈 BOT STARTS:\n"
+        + "\n".join(starts_lines) +
+        f"\n🏆 Total Starts: {total_starts}\n\n"
+        f"🛒 GROUP 1 SALES:\n"
+        + "\n".join(g1_lines) +
+        f"\n🏆 Total Group 1 Buyers: {total_g1_sales}\n\n"
+        f"🔥 GROUP 2 SALES:\n"
+        + "\n".join(g2_lines) +
+        f"\n🏆 Total Group 2 Buyers: {total_g2_sales}"
     )
 
     enqueue_task(bot.reply_to, message, stats_msg, priority=2)
