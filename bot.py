@@ -1,8 +1,12 @@
 import io
 import os
+import time
+import queue
+import itertools
 from datetime import datetime
 import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+from telebot.apihelper import ApiTelegramException
 import qrcode
 from flask import Flask
 from threading import Thread
@@ -22,7 +26,7 @@ def run_web():
     app.run(host='0.0.0.0', port=port)
 
 def keep_alive():
-    Thread(target=run_web).start()
+    Thread(target=run_web, daemon=True).start()
 
 # CONFIGURATION
 BOT_TOKEN = os.getenv('BOT_TOKEN')
@@ -41,9 +45,54 @@ db = client['bot_database']
 users_collection = db['users']
 
 ist = pytz.timezone('Asia/Kolkata')
-bot = telebot.TeleBot(BOT_TOKEN)
+bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
 
-# பயனர்களின் Chat ID மற்றும் தொடக்க தேதியை MongoDB-யில் சேமிக்கும் ஃபங்க்ஷன்
+# ==========================================
+# GLOBAL PRIORITY QUEUE (25 messages/second)
+# ==========================================
+send_queue = queue.PriorityQueue()
+_counter = itertools.count()
+MIN_INTERVAL = 1.0 / 25.0  # 0.04s per message (Max 25 msg/sec)
+
+def queue_worker():
+    """ஒட்டுமொத்த பாட்டுக்கும் நொடிக்கு 25 மெசேஜ் வரம்புடன் முன்னுரிமை அடிப்படையில் அனுப்பும்"""
+    last_sent_time = 0.0
+    while True:
+        priority, count, func, args, kwargs = send_queue.get()
+        try:
+            # Rate limit enforcement
+            now = time.time()
+            elapsed = now - last_sent_time
+            if elapsed < MIN_INTERVAL:
+                time.sleep(MIN_INTERVAL - elapsed)
+
+            func(*args, **kwargs)
+            last_sent_time = time.time()
+        except ApiTelegramException as e:
+            # பயனர் பாட்டை பிளாக் செய்திருந்தால் (403) பாட் நிற்காமல் புறக்கணிக்கும்
+            if e.error_code == 403:
+                print(f"[BLOCKED 403] User blocked the bot. Skipping.")
+            else:
+                print(f"[Telegram API Error {e.error_code}]: {e.description}")
+        except Exception as e:
+            print(f"[Queue Send Error]: {e}")
+        finally:
+            send_queue.task_done()
+
+def enqueue_task(func, *args, priority=2, **kwargs):
+    """
+    priority=1 : High (Start, Buy Now, Payment Screenshot & Links)
+    priority=2 : Normal (Stats, Admin Alerts, Settings)
+    priority=3 : Low (Daily Broadcast Reminders)
+    """
+    send_queue.put((priority, next(_counter), func, args, kwargs))
+
+# Start the background queue worker
+Thread(target=queue_worker, daemon=True).start()
+
+# ==========================================
+# DATABASE FUNCTIONS
+# ==========================================
 def save_user(chat_id):
     chat_id_str = str(chat_id)
     today_date = datetime.now(ist).strftime('%Y-%m-%d')
@@ -68,7 +117,7 @@ def get_main_markup():
     markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
     return markup
 
-# தினசரி ரிமைண்டருக்கான பட்டன் அமைப்பு (Turn Off Reminder பட்டனுடன்)
+# தினசரி ரிமைண்டருக்கான பட்டன் அமைப்பு
 def get_reminder_markup():
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now"))
@@ -80,7 +129,6 @@ def get_reminder_markup():
 # தினமும் இரவு 9:30 மணிக்கு தகுதியானவர்களுக்கு மட்டும் படம் அனுப்பும் ஃபங்க்ஷன்
 def send_daily_notification():
     print("Daily job started")
-    # லிங்க் அனுப்பப்படாதவர்கள் மற்றும் ரிமைண்டரை ஆஃப் செய்யாதவர்களை மட்டும் எடுக்கும் குவரி
     query = {
         'link_sent': {'$ne': True},
         'reminder_disabled': {'$ne': True}
@@ -96,36 +144,38 @@ def send_daily_notification():
 
     for user in users:
         user_id = user['chat_id']
-        try:
-            bot.send_photo(user_id, DAILY_IMAGE_URL, caption=DAILY_CAPTION, reply_markup=markup)
-            print(f"Sent to {user_id}")
-        except Exception as e:
-            print(f"Failed to send to {user_id}: {e}")
+        # Low Priority (3) - மற்ற முக்கிய மெசேஜ்களைப் பாதிக்காது
+        enqueue_task(
+            bot.send_photo,
+            user_id,
+            DAILY_IMAGE_URL,
+            caption=DAILY_CAPTION,
+            reply_markup=markup,
+            priority=3
+        )
 
 # SCHEDULER SETUP (இந்திய நேரம் இரவு 9:30 PM)
 scheduler = BackgroundScheduler(timezone=ist)
 scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
 scheduler.start()
 
-# TEST COMMAND (டெஸ்ட் முடிந்ததும் நீக்கவும்)
+# TEST COMMAND
 @bot.message_handler(commands=['test'])
 def test_handler(message):
     print("Test command received")
     send_daily_notification()
-    bot.reply_to(message, "Test notification sent!")
+    enqueue_task(bot.reply_to, message, "Test notification queued!", priority=2)
 
-# இன்றைய புள்ளிவிவரங்களை (Stats) அட்மின் பார்க்கும் கமாண்ட் (/stats)
+# ADMIN STATS COMMAND
 @bot.message_handler(commands=['stats'])
 def stats_handler(message):
     if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
         return
     today_date = datetime.now(ist).strftime('%Y-%m-%d')
 
-    # பாட்டை ஸ்டார்ட் செய்தவர்கள்
     today_starts = users_collection.count_documents({'start_date': today_date})
     total_starts = users_collection.count_documents({})
 
-    # புக் வாங்கியவர்கள் (லிங்க் அனுப்பப்பட்டவர்கள்)
     today_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': today_date})
     total_sales = users_collection.count_documents({'link_sent': True})
 
@@ -138,13 +188,12 @@ def stats_handler(message):
         f"✅ Today ({today_date}): {today_sales}\n"
         f"🏆 Total Buyers: {total_sales}"
     )
-    bot.reply_to(message, stats_msg)
+    enqueue_task(bot.reply_to, message, stats_msg, priority=2)
 
-# START COMMAND
+# START COMMAND (High Priority = 1)
 @bot.message_handler(commands=['start'])
 def start_handler(message):
     save_user(message.chat.id)
-    
     markup = get_main_markup()
 
     caption = (
@@ -156,14 +205,24 @@ def start_handler(message):
         "👉 என்னிடம் நேரடியாகப் பேச விரும்பினால், 'Message Admin 💬' பட்டனை கிளிக் செய்யவும்."
     )
     
-    bot.send_photo(message.chat.id, 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg', caption=caption, reply_markup=markup)
+    enqueue_task(
+        bot.send_photo,
+        message.chat.id,
+        'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg',
+        caption=caption,
+        reply_markup=markup,
+        priority=1
+    )
 
-# BUY NOW - QR GENERATION
+# BUY NOW - QR GENERATION (High Priority = 1)
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now")
 def handle_buy_now(call):
-    bot.answer_callback_query(call.id)
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+
     upi_link = f"upi://pay?pa={UPI_ID}"
-    
     img = qrcode.make(upi_link)
     bio = io.BytesIO()
     bio.name = 'qr_code.png'
@@ -183,9 +242,9 @@ def handle_buy_now(call):
         f" ✅ பணம் செலுத்திய பிறகு, அந்த ஸ்கிரீன்ஷாட்டை அனுப்பவும்; எங்கள் சிஸ்டம் அதைத் தானாகவே சரிபார்த்து, குழு இணைப்புகளை அனுப்பும்\n"
     )
     
-    bot.send_photo(call.message.chat.id, bio, caption=caption)
+    enqueue_task(bot.send_photo, call.message.chat.id, bio, caption=caption, priority=1)
 
-# TURN OFF REMINDERS பட்டனை அழுத்தும்போது நடப்பது
+# TURN OFF REMINDERS
 @bot.callback_query_handler(func=lambda call: call.data == "disable_reminder")
 def handle_disable_reminder(call):
     chat_id_str = str(call.message.chat.id)
@@ -194,15 +253,22 @@ def handle_disable_reminder(call):
         {'$set': {'reminder_disabled': True}},
         upsert=True
     )
-    bot.answer_callback_query(call.id, "Reminders turned off!", show_alert=True)
-    bot.send_message(call.message.chat.id, "🔕 தினசரி ரிமைண்டர்கள் நிறுத்தப்பட்டுள்ளன.\n(Daily reminders have been turned off.)")
+    try:
+        bot.answer_callback_query(call.id, "Reminders turned off!", show_alert=True)
+    except Exception:
+        pass
 
-# HANDLE PHOTO, SAVE BUYER, NOTIFY ADMIN & SEND DOWNLOAD LINK
-@bot.message_handler(content_types=['photo'])
-def handle_photo(message):
-    chat_id_str = str(message.chat.id)
-    today_date = datetime.now(ist).strftime('%Y-%m-%d')
-    current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
+    enqueue_task(
+        bot.send_message,
+        call.message.chat.id,
+        "🔕 தினசரி ரிமைண்டர்கள் நிறுத்தப்பட்டுள்ளன.\n(Daily reminders have been turned off.)",
+        priority=2
+    )
+
+# DELAYED LINK SENDER (10 SECONDS WAIT)
+def process_payment_after_delay(message, chat_id_str, today_date, current_time):
+    # 10 நொடிகள் காத்திருக்கவும்
+    time.sleep(10)
 
     # MongoDB-யில் லிங்க் அனுப்பப்பட்டதைப் பதிவு செய்தல்
     users_collection.update_one(
@@ -225,24 +291,40 @@ def handle_photo(message):
         f"15 Groups inside Main Group-1.\n\n"
         f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
     )
-    bot.reply_to(message, reply_text)
+    # High Priority (1) - குரூப் லிங்க் அனுப்புதல்
+    enqueue_task(bot.reply_to, message, reply_text, priority=1)
 
     # அட்மின் ஐடிக்கு தகவல் அனுப்புதல்
     if ADMIN_CHAT_ID:
-        try:
-            username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
-            admin_msg = (
-                f"🛒 New Book Purchase (Link Sent)!\n\n"
-                f"🆔 User ID: `{chat_id_str}`\n"
-                f"👤 Username: {username}\n"
-                f"📅 Date & Time: {current_time}"
-            )
-            bot.send_message(ADMIN_CHAT_ID, admin_msg, parse_mode="Markdown")
-        except Exception as e:
-            print(f"Failed to notify admin: {e}")
+        username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
+        admin_msg = (
+            f"🛒 New Book Purchase (Link Sent)!\n\n"
+            f"🆔 User ID: `{chat_id_str}`\n"
+            f"👤 Username: {username}\n"
+            f"📅 Date & Time: {current_time}"
+        )
+        enqueue_task(bot.send_message, ADMIN_CHAT_ID, admin_msg, parse_mode="Markdown", priority=2)
+
+# HANDLE PHOTO
+@bot.message_handler(content_types=['photo'])
+def handle_photo(message):
+    chat_id_str = str(message.chat.id)
+    today_date = datetime.now(ist).strftime('%Y-%m-%d')
+    current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
+
+    # உடனடியாக Verifying மெசேஜ் அனுப்புதல் (High Priority = 1)
+    enqueue_task(bot.reply_to, message, "Verifying screenshot ⏳⌛⏳", priority=1)
+
+    # 10 நொடி கழித்து லிங்க் அனுப்ப தனி Thread தொடங்குவதால், மற்ற பயனர்களுக்கு பாட் வேகமாகவே இயங்கும்
+    Thread(
+        target=process_payment_after_delay,
+        args=(message, chat_id_str, today_date, current_time),
+        daemon=True
+    ).start()
 
 if __name__ == '__main__':
     keep_alive()
     bot.remove_webhook()
     print("Bot is running...")
-    bot.polling(none_stop=True)
+    # Error ஏற்பட்டால் தானாகவே மீண்டும் தொடங்கும் (infinite_polling)
+    bot.infinity_polling(timeout=10, long_polling_timeout=5)
