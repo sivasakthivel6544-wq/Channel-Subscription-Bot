@@ -1,4 +1,3 @@
-import io
 import os
 import time
 import queue
@@ -222,29 +221,42 @@ def test_handler(message):
 def stats_handler(message):
     if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
         return
-    today_date = datetime.now(ist).strftime('%Y-%m-%d')
 
-    today_starts = users_collection.count_documents({'start_date': today_date})
+    today_dt = datetime.now(ist)
+    today_date = today_dt.strftime('%Y-%m-%d')
+
+    stats_msg = f"📊 Bot & Sales Report ({today_date}):\n\n"
+
+    # கடந்த 5 நாட்களுக்கான ரிப்போர்ட் (இன்று + நேற்று + முந்தைய 3 நாட்கள்)
+    for i in range(5):
+        d = today_dt - timedelta(days=i)
+        d_str = d.strftime('%Y-%m-%d')
+        
+        g1_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': d_str})
+        g2_sales = users_collection.count_documents({'group2_link_sent': True, 'group2_purchase_date': d_str})
+        starts = users_collection.count_documents({'start_date': d_str})
+        
+        if i == 0:
+            day_label = "🟢 Today"
+        elif i == 1:
+            day_label = "🟡 Yesterday"
+        else:
+            day_label = f"📅 {d_str}"
+            
+        stats_msg += f"{day_label} - Starts: {starts} | G1: {g1_sales} | G2: {g2_sales}\n"
+
+    # மொத்த விற்பனை மற்றும் தொடக்கங்கள்
     total_starts = users_collection.count_documents({})
-
-    today_g1_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': today_date})
     total_g1_sales = users_collection.count_documents({'link_sent': True})
-
-    today_g2_sales = users_collection.count_documents({'group2_link_sent': True, 'group2_purchase_date': today_date})
     total_g2_sales = users_collection.count_documents({'group2_link_sent': True})
 
-    stats_msg = (
-        f"📊 Bot & Sales Report:\n\n"
-        f"📈 BOT STARTS:\n"
-        f"✅ Today: {today_starts}\n"
-        f"🏆 Total Starts: {total_starts}\n\n"
-        f"🛒 GROUP 1 SALES:\n"
-        f"✅ Today ({today_date}): {today_g1_sales}\n"
-        f"🏆 Total Group 1 Buyers: {total_g1_sales}\n\n"
-        f"🔥 GROUP 2 SALES:\n"
-        f"✅ Today ({today_date}): {today_g2_sales}\n"
-        f"🏆 Total Group 2 Buyers: {total_g2_sales}"
+    stats_msg += (
+        f"\n🏆 TOTAL STATS:\n"
+        f"✅ Total Starts: {total_starts}\n"
+        f"🛒 Total Group 1 Buyers: {total_g1_sales}\n"
+        f"🔥 Total Group 2 Buyers: {total_g2_sales}"
     )
+
     enqueue_task(bot.reply_to, message, stats_msg, priority=2)
 
 @bot.message_handler(commands=['start'])
