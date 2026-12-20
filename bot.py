@@ -48,9 +48,12 @@ GROUP2_IMAGE_URL = os.getenv('GROUP2_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/
 GROUP2_PRICE = os.getenv('GROUP2_PRICE', '299')
 GROUP2_CAPTION = (
     "🔥 Special Offer: Join Group 2!\n\n"
-    "நீங்கள் குரூப் 1-ல் இணைந்து 2 நாட்கள் ஆகிவிட்டது.\n"
-    "இப்போது குரூப் 2-ல் இணைய உடனே 'Buy Now' பட்டனை கிளிக் செய்யவும்."
+    "நீங்கள் Main Group 1-ல் இணைந்து 2 நாட்கள் ஆகிவிட்டது.\n"
+    "இப்போது Main Group 2-ல் இணைய உடனே 'Buy Now' பட்டனை கிளிக் செய்யவும்.\n\n"
+    "You joined Main Group 1 two days ago. \n"
+    "To join Main Group 2 now, click the 'Buy Now' button. \n"
 )
+
 
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
