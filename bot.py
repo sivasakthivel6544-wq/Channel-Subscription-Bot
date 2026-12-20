@@ -146,9 +146,9 @@ def get_reminder_markup():
 # குரூப் 2-க்கான 3 பட்டன்கள்
 def get_group2_markup():
     markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("💸 இப்போது வாங்க (Buy Now)", callback_data="buy_now_group2"))
-    markup.add(InlineKeyboardButton("💬 நிர்வாகியைத் தொடர்பு கொள்ள (Message Admin)", url=f"https://t.me/{CONTACT_USERNAME}"))
-    markup.add(InlineKeyboardButton("🔕 அறிவிப்புகளை நிறுத்த (Stop Notifications)", callback_data="stop_group2_notif"))
+    markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now_group2"))
+    markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    markup.add(InlineKeyboardButton("🔕 Stop Notifications", callback_data="stop_group2_notif"))
     return markup
 
 # ==========================================
