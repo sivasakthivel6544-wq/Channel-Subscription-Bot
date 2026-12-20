@@ -117,6 +117,7 @@ def save_user(chat_id):
                 'group2_link_sent': False,
                 'group2_reminder_disabled': False,
                 'payment_stage': 'group1',
+                'payment_started': False,
                 'start_date': today_date
             }
         },
@@ -214,6 +215,8 @@ scheduler.start()
 # ==========================================
 @bot.message_handler(commands=['test'])
 def test_handler(message):
+    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
+        return
     print("Test command received")
     send_daily_notification()
     enqueue_task(bot.reply_to, message, "Test notification queued (Group 1 & Group 2)!", priority=2)
@@ -323,7 +326,11 @@ def handle_buy_now(call):
     except Exception:
         pass
     chat_id_str = str(call.message.chat.id)
-    users_collection.update_one({'_id': chat_id_str}, {'$set': {'payment_stage': 'group1'}}, upsert=True)
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {'$set': {'payment_stage': 'group1', 'payment_started': True}},
+        upsert=True
+    )
     send_qr_code(call.message.chat.id, "299")
 
 # Group 2 Buy Now
@@ -334,7 +341,11 @@ def handle_buy_now_group2(call):
     except Exception:
         pass
     chat_id_str = str(call.message.chat.id)
-    users_collection.update_one({'_id': chat_id_str}, {'$set': {'payment_stage': 'group2'}}, upsert=True)
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {'$set': {'payment_stage': 'group2', 'payment_started': True}},
+        upsert=True
+    )
     send_qr_code(call.message.chat.id, GROUP2_PRICE)
 
 # Turn off Group 1 Reminders
@@ -382,14 +393,10 @@ def handle_stop_group2_notif(call):
 # ==========================================
 # DELAYED LINK SENDER (10 SECONDS WAIT)
 # ==========================================
-def process_payment_after_delay(message, chat_id_str, today_date, current_time):
+def process_payment_after_delay(message, chat_id_str, today_date, current_time, stage):
     time.sleep(10)
 
-    user = users_collection.find_one({'_id': chat_id_str}) or {}
-    stage = user.get('payment_stage', 'group1')
-
-    # ஏற்கனவே குரூப் 1 வாங்கியிருந்தால் அல்லது payment_stage == 'group2' ஆக இருந்தால் குரூப் 2 லிங்க் அனுப்பப்படும்
-    is_group2 = (stage == 'group2') or (user.get('link_sent') is True and user.get('group2_link_sent') is not True)
+    is_group2 = (stage == 'group2')
 
     if is_group2:
         users_collection.update_one(
@@ -452,11 +459,21 @@ def handle_photo(message):
     today_date = datetime.now(ist).strftime('%Y-%m-%d')
     current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
 
+    # Buy Now கிளிக் செய்திருந்தால் மட்டுமே அனுமதிக்கும்; ஒரே நேரத்தில் 2 போட்டோ அனுப்பினாலும் ஒருமுறை மட்டுமே எடுத்துக்கொள்ளும்
+    user = users_collection.find_one_and_update(
+        {'_id': chat_id_str, 'payment_started': True},
+        {'$set': {'payment_started': False}}
+    )
+    if not user:
+        return
+
+    stage = user.get('payment_stage', 'group1')
+
     enqueue_task(bot.reply_to, message, "Verifying screenshot ⏳⌛⏳", priority=1)
 
     Thread(
         target=process_payment_after_delay,
-        args=(message, chat_id_str, today_date, current_time),
+        args=(message, chat_id_str, today_date, current_time, stage),
         daemon=True
     ).start()
 
