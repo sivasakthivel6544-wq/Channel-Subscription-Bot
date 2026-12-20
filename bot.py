@@ -40,7 +40,7 @@ ADMIN_CHAT_ID = os.getenv('ADMIN_CHAT_ID')
 # Group 1 Settings
 BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourgroup1link.com')
 DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/image.jpg')
-DAILY_CAPTION = "📌 Group Demo Live Video Call confirmation  Message Admin"
+DAILY_CAPTION = "📌 Don't miss out—unlock your premium access now."
 
 # Group 2 Settings (புதிதாக சேர்க்கப்பட்டது)
 GROUP2_LINK = os.getenv('GROUP2_LINK', 'https://yourgroup2link.com')
