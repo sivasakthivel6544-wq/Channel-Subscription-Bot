@@ -45,7 +45,7 @@ DAILY_CAPTION = "📌 Don't miss out—unlock your premium access now."
 # Group 2 Settings (புதிதாக சேர்க்கப்பட்டது)
 GROUP2_LINK = os.getenv('GROUP2_LINK', 'https://yourgroup2link.com')
 GROUP2_IMAGE_URL = os.getenv('GROUP2_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
-GROUP2_PRICE = os.getenv('GROUP2_PRICE', '299')
+GROUP2_PRICE = os.getenv('GROUP2_PRICE', '499')
 GROUP2_CAPTION = (
     "🔥 Special Offer: Join Group 2!\n\n"
     "நீங்கள் Main Group 1-ல் இணைந்து 2 நாட்கள் ஆகிவிட்டது.\n"
