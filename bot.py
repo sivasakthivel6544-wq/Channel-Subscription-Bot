@@ -36,6 +36,7 @@ UPI_ID = os.getenv('UPI_ID', 'your_upi_id@upi')
 CONTACT_USERNAME = os.getenv('CONTACT_USERNAME', 'your_username')
 WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://yourwebsite.com')
 ADMIN_CHAT_ID = os.getenv('ADMIN_CHAT_ID')
+FRIEND_CHAT_ID = os.getenv('FRIEND_CHAT_ID')  # <-- Add your friend's Chat ID in Render
 
 # Group 1 Settings
 BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourgroup1link.com')
@@ -67,7 +68,7 @@ GROUP3_CAPTION = (
 )
 
 # ==========================================
-# NEW: REFERRAL SYSTEM SETTINGS
+# REFERRAL SYSTEM SETTINGS
 # ==========================================
 EVERY_MONTH_LINK = os.getenv('EVERY_MONTH_LINK', 'https://your_monthly_group_link.com')
 REFERRAL_IMAGE_URL = os.getenv('REFERRAL_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
@@ -82,6 +83,7 @@ REFERRAL_CAPTION = (
 )
 REFERRAL_COST = 25
 LIFETIME_THRESHOLD = 1000
+FRIEND_COMMISSION_PER_G1 = 60  # Rs. 60 per Group 1 purchase
 
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
@@ -119,7 +121,7 @@ def queue_worker():
             last_sent_time = time.time()
         except ApiTelegramException as e:
             if e.error_code == 403:
-                print(f"[BLOCKED 403] User blocked the bot. Skipping.")
+                print("[BLOCKED 403] User blocked the bot. Skipping.")
             else:
                 print(f"[Telegram API Error {e.error_code}]: {e.description}")
         except Exception as e:
@@ -172,6 +174,14 @@ def save_user(chat_id, referrer_id=None):
             credit_referrer(str(referrer_id))
 
 def credit_referrer(referrer_id):
+    # Skip normal referral rewards/monthly link deductions for FRIEND_CHAT_ID
+    if FRIEND_CHAT_ID and str(referrer_id) == str(FRIEND_CHAT_ID):
+        users_collection.find_one_and_update(
+            {'_id': referrer_id},
+            {'$inc': {'total_referrals': 1}}
+        )
+        return
+
     current_month = datetime.now(ist).strftime('%Y-%m')
     updated = users_collection.find_one_and_update(
         {'_id': referrer_id},
@@ -195,7 +205,7 @@ def credit_referrer(referrer_id):
             bot.send_message,
             referrer_id,
             "🎉 Congratulations! You have reached 1,000 referrals!\n"
-            "You are now upgraded to **LIFETIME MEMBERSHIP**. No more monthly referral deductions!\n\n"
+            "You are now upgraded to LIFETIME MEMBERSHIP. No more monthly referral deductions!\n\n"
             f"🔗 Monthly Group Link: {EVERY_MONTH_LINK}",
             priority=2
         )
@@ -223,6 +233,12 @@ def get_main_markup():
     markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now"))
     markup.add(InlineKeyboardButton("📹 Demo Videos", url=WEBSITE_URL))
     markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    return markup
+
+def get_friend_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("🔗 My Referral Link", callback_data="friend_ref_link"))
+    markup.add(InlineKeyboardButton("📊 Daily Report", callback_data="friend_daily_report"))
     return markup
 
 def get_reminder_markup():
@@ -270,6 +286,8 @@ def send_daily_notification():
     
     markup_g1 = get_reminder_markup()
     for user in users_g1:
+        if FRIEND_CHAT_ID and str(user.get('chat_id')) == str(FRIEND_CHAT_ID):
+            continue
         enqueue_task(
             bot.send_photo,
             user['chat_id'],
@@ -348,6 +366,8 @@ def send_monthly_referral_links():
 
     for user in users:
         chat_id = user['chat_id']
+        if FRIEND_CHAT_ID and str(chat_id) == str(FRIEND_CHAT_ID):
+            continue
         is_lifetime = user.get('is_lifetime', False)
         balance = user.get('referral_balance', 0)
 
@@ -401,6 +421,30 @@ def test_handler(message):
     print("Test command received")
     send_daily_notification()
     enqueue_task(bot.reply_to, message, "Test notification queued (Group 1, Group 2 & Group 3)!", priority=2)
+
+@bot.message_handler(commands=['friend_referral'])
+def friend_referral_admin_handler(message):
+    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
+        return
+    if not FRIEND_CHAT_ID:
+        enqueue_task(bot.reply_to, message, "⚠️ FRIEND_CHAT_ID is not set in Render environment variables.", priority=2)
+        return
+
+    f_id = str(FRIEND_CHAT_ID)
+    f_starts = users_collection.count_documents({'referrer_id': f_id})
+    f_g1 = users_collection.count_documents({'referrer_id': f_id, 'link_sent': True})
+    f_g2 = users_collection.count_documents({'referrer_id': f_id, 'group2_link_sent': True})
+    f_g3 = users_collection.count_documents({'referrer_id': f_id, 'group3_link_sent': True})
+
+    msg = (
+        f"📊 Friend Referral Report:\n\n"
+        f"🆔 Friend Chat ID: {f_id}\n"
+        f"• Bot Starts: {f_starts}\n"
+        f"• Group 1 Buyers: {f_g1}\n"
+        f"• Group 2 Buyers: {f_g2}\n"
+        f"• Group 3 Buyers: {f_g3}"
+    )
+    enqueue_task(bot.reply_to, message, msg, priority=2)
 
 @bot.message_handler(commands=['referral'])
 def referral_stats_handler(message):
@@ -493,6 +537,20 @@ def stats_handler(message):
 
 @bot.message_handler(commands=['start'])
 def start_handler(message):
+    chat_id_str = str(message.chat.id)
+
+    # Special menu for FRIEND_CHAT_ID
+    if FRIEND_CHAT_ID and chat_id_str == str(FRIEND_CHAT_ID):
+        save_user(message.chat.id, referrer_id=None)
+        enqueue_task(
+            bot.send_message,
+            message.chat.id,
+            "👋 Welcome! Choose an option below:",
+            reply_markup=get_friend_markup(),
+            priority=1
+        )
+        return
+
     referrer_id = None
     parts = message.text.split()
     if len(parts) > 1 and parts[1].startswith('ref_'):
@@ -522,6 +580,61 @@ def start_handler(message):
 # ==========================================
 # CALLBACK HANDLERS (QR & BUTTONS)
 # ==========================================
+@bot.callback_query_handler(func=lambda call: call.data == "friend_ref_link")
+def handle_friend_ref_link(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    chat_id_str = str(call.message.chat.id)
+    ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{chat_id_str}"
+    enqueue_task(
+        bot.send_message,
+        call.message.chat.id,
+        f"🔗 Your Referral Link:\n\n{ref_link}",
+        priority=1
+    )
+
+@bot.callback_query_handler(func=lambda call: call.data == "friend_daily_report")
+def handle_friend_daily_report(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    chat_id_str = str(call.message.chat.id)
+    today_dt = datetime.now(ist)
+
+    lines = []
+    for i in range(5):
+        d = today_dt - timedelta(days=i)
+        d_str = d.strftime('%Y-%m-%d')
+        g1_count = users_collection.count_documents({
+            'referrer_id': chat_id_str,
+            'link_sent': True,
+            'purchase_date': d_str
+        })
+        income = g1_count * FRIEND_COMMISSION_PER_G1
+        if i == 0:
+            label = f"Today ({d_str})"
+        elif i == 1:
+            label = f"Yesterday ({d_str})"
+        else:
+            label = d_str
+        lines.append(f"• {label}: {g1_count} × ₹{FRIEND_COMMISSION_PER_G1} = ₹{income}")
+
+    total_g1_all_time = users_collection.count_documents({
+        'referrer_id': chat_id_str,
+        'link_sent': True
+    })
+    total_income = total_g1_all_time * FRIEND_COMMISSION_PER_G1
+
+    msg = (
+        "📊 Daily Report (Last 5 Days):\n\n"
+        + "\n".join(lines)
+        + f"\n\n💰 Total Income: ₹{total_income}"
+    )
+    enqueue_task(bot.send_message, call.message.chat.id, msg, priority=1)
+
 def send_qr_code(chat_id, price):
     upi_link = f"upi://pay?pa={UPI_ID}"
     img = qrcode.make(upi_link)
@@ -783,7 +896,7 @@ def process_payment_after_delay(message, chat_id_str, today_date, current_time, 
             f"👤 Username: {username}\n"
             f"📅 Date & Time: {current_time}"
         )
-        enqueue_task(bot.send_message, ADMIN_CHAT_ID, admin_msg, parse_mode="Markdown", priority=2)
+        enqueue_task(bot.send_message, ADMIN_CHAT_ID, admin_msg, priority=2)
 
 # HANDLE PHOTO
 @bot.message_handler(content_types=['photo'])
