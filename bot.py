@@ -54,7 +54,7 @@ GROUP2_CAPTION = (
     "To join Main Group 2 now, click the 'Buy Now' button. \n"
 )
 
-# Group 3 Settings (புதிதாக சேர்க்கப்பட்டது)
+# Group 3 Settings
 GROUP3_LINK = os.getenv('GROUP3_LINK', 'https://yourgroup3link.com')
 GROUP3_IMAGE_URL = os.getenv('GROUP3_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
 GROUP3_PRICE = os.getenv('GROUP3_PRICE', '399')
@@ -66,6 +66,23 @@ GROUP3_CAPTION = (
     "To join Main Group 3 next, click the 'Buy Now' button immediately.\n"
 )
 
+# ==========================================
+# NEW: REFERRAL SYSTEM SETTINGS
+# ==========================================
+EVERY_MONTH_LINK = os.getenv('EVERY_MONTH_LINK', 'https://your_monthly_group_link.com')
+REFERRAL_IMAGE_URL = os.getenv('REFERRAL_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
+REFERRAL_CAPTION = (
+    "🎁 Special Referral Program!\n\n"
+    "உங்களுடைய பிரத்யேக ரெஃபரல் லிங்கை நண்பர்களுக்குப் பகிரவும்.\n"
+    "ஒவ்வொரு 25 ரெஃபரல்களுக்கும் 1 மாதம் இலவசமாகப் புதிய டெய்லி குரூப் லிங்க் கிடைக்கும்!\n"
+    "1000 ரெஃபரல்கள் எட்டினால் Lifetime Membership இலவசம்!\n\n"
+    "Share your unique referral link with friends.\n"
+    "Get 1 month free Daily Group link for every 25 referrals!\n"
+    "Reach 1000 referrals for Lifetime Membership!"
+)
+REFERRAL_COST = 25
+LIFETIME_THRESHOLD = 1000
+
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
 client = MongoClient(MONGO_URI)
@@ -74,6 +91,11 @@ users_collection = db['users']
 
 ist = pytz.timezone('Asia/Kolkata')
 bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
+
+try:
+    BOT_USERNAME = bot.get_me().username
+except Exception:
+    BOT_USERNAME = os.getenv('BOT_USERNAME', 'YourBotUsername')
 
 # ==========================================
 # GLOBAL PRIORITY QUEUE (25 messages/second)
@@ -118,29 +140,84 @@ Thread(target=queue_worker, daemon=True).start()
 # ==========================================
 # DATABASE FUNCTIONS
 # ==========================================
-def save_user(chat_id):
+def save_user(chat_id, referrer_id=None):
     chat_id_str = str(chat_id)
     today_date = datetime.now(ist).strftime('%Y-%m-%d')
-    users_collection.update_one(
-        {'_id': chat_id_str},
-        {
-            '$setOnInsert': {
-                'chat_id': chat_id_str,
-                'link_sent': False,
-                'reminder_disabled': False,
-                'group2_link_sent': False,
-                'group2_reminder_disabled': False,
-                'group3_link_sent': False,
-                'group3_reminder_disabled': False,
-                'payment_stage': 'group1',
-                'payment_started': False,
-                'start_date': today_date
-            }
-        },
-        upsert=True
-    )
+    existing = users_collection.find_one({'_id': chat_id_str})
 
-# MARKUPS (பட்டன் அமைப்புகள்)
+    if not existing:
+        is_valid_ref = bool(referrer_id and str(referrer_id) != chat_id_str)
+        doc = {
+            '_id': chat_id_str,
+            'chat_id': chat_id_str,
+            'link_sent': False,
+            'reminder_disabled': False,
+            'group2_link_sent': False,
+            'group2_reminder_disabled': False,
+            'group3_link_sent': False,
+            'group3_reminder_disabled': False,
+            'payment_stage': 'group1',
+            'payment_started': False,
+            'start_date': today_date,
+            'source': 'referral' if is_valid_ref else 'direct',
+            'referrer_id': str(referrer_id) if is_valid_ref else None,
+            'total_referrals': 0,
+            'referral_balance': 0,
+            'deducted_months': 0,
+            'is_lifetime': False,
+            'last_monthly_link_month': None
+        }
+        users_collection.insert_one(doc)
+        if is_valid_ref:
+            credit_referrer(str(referrer_id))
+
+def credit_referrer(referrer_id):
+    current_month = datetime.now(ist).strftime('%Y-%m')
+    updated = users_collection.find_one_and_update(
+        {'_id': referrer_id},
+        {'$inc': {'total_referrals': 1, 'referral_balance': 1}},
+        return_document=True
+    )
+    if not updated:
+        return
+
+    total_refs = updated.get('total_referrals', 0)
+    balance = updated.get('referral_balance', 0)
+    is_lifetime = updated.get('is_lifetime', False)
+    last_month = updated.get('last_monthly_link_month')
+
+    if total_refs >= LIFETIME_THRESHOLD and not is_lifetime:
+        users_collection.update_one(
+            {'_id': referrer_id},
+            {'$set': {'is_lifetime': True}}
+        )
+        enqueue_task(
+            bot.send_message,
+            referrer_id,
+            "🎉 Congratulations! You have reached 1,000 referrals!\n"
+            "You are now upgraded to **LIFETIME MEMBERSHIP**. No more monthly referral deductions!\n\n"
+            f"🔗 Monthly Group Link: {EVERY_MONTH_LINK}",
+            priority=2
+        )
+        return
+
+    if not is_lifetime and last_month != current_month and balance >= REFERRAL_COST:
+        users_collection.update_one(
+            {'_id': referrer_id},
+            {
+                '$inc': {'referral_balance': -REFERRAL_COST, 'deducted_months': 1},
+                '$set': {'last_monthly_link_month': current_month}
+            }
+        )
+        enqueue_task(
+            bot.send_message,
+            referrer_id,
+            f"🎉 Congrats! You reached {REFERRAL_COST} referrals!\n"
+            f"Here is your Daily Group link for this month:\n{EVERY_MONTH_LINK}",
+            priority=2
+        )
+
+# MARKUPS
 def get_main_markup():
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now"))
@@ -156,7 +233,6 @@ def get_reminder_markup():
     markup.add(InlineKeyboardButton("🔕 Turn Off Reminders", callback_data="disable_reminder"))
     return markup
 
-# குரூப் 2-க்கான 3 பட்டன்கள்
 def get_group2_markup():
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now_group2"))
@@ -164,7 +240,6 @@ def get_group2_markup():
     markup.add(InlineKeyboardButton("🔕 Stop Notifications", callback_data="stop_group2_notif"))
     return markup
 
-# குரூப் 3-க்கான 3 பட்டன்கள்
 def get_group3_markup():
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now_group3"))
@@ -172,14 +247,20 @@ def get_group3_markup():
     markup.add(InlineKeyboardButton("🔕 Stop Notifications", callback_data="stop_group3_notif"))
     return markup
 
+def get_referral_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("🔗 Your Referral Link", callback_data="my_ref_link"))
+    markup.add(InlineKeyboardButton("📊 Total Referral & Expiry Date", callback_data="my_ref_stats"))
+    return markup
+
 # ==========================================
-# DAILY NOTIFICATION JOBS
+# DAILY & MONTHLY NOTIFICATION JOBS
 # ==========================================
 def send_daily_notification():
     print("Daily job started")
     today_dt = datetime.now(ist).date()
 
-    # 1. குரூப் 1 வாங்காதவர்களுக்கான தினசரி ரிமைண்டர்
+    # 1. Group 1 reminder
     query_g1 = {
         'link_sent': {'$ne': True},
         'reminder_disabled': {'$ne': True}
@@ -198,7 +279,7 @@ def send_daily_notification():
             priority=3
         )
 
-    # 2. குரூப் 1 வாங்கி 2 நாட்கள் ஆனவர்களுக்கான குரூப் 2 ஆஃபர்
+    # 2. Group 2 offer (2 days after G1)
     query_g2 = {
         'link_sent': True,
         'group2_link_sent': {'$ne': True},
@@ -229,7 +310,7 @@ def send_daily_notification():
 
     print(f"Eligible users for Group 2 offer: {g2_count}")
 
-    # 3. குரூப் 2 வாங்கி 3 நாட்கள் ஆனவர்களுக்கான குரூப் 3 ஆஃபர் (3-வது நாளில் இருந்து டெய்லி)
+    # 3. Group 3 offer (3 days after G2)
     query_g3 = {
         'group2_link_sent': True,
         'group3_link_sent': {'$ne': True},
@@ -260,9 +341,54 @@ def send_daily_notification():
 
     print(f"Eligible users for Group 3 offer: {g3_count}")
 
-# SCHEDULER SETUP (இந்திய நேரம் இரவு 9:30 PM)
+def send_monthly_referral_links():
+    print("Monthly referral job started")
+    current_month = datetime.now(ist).strftime('%Y-%m')
+    users = list(users_collection.find({'$or': [{'link_sent': True}, {'total_referrals': {'$gt': 0}}]}))
+
+    for user in users:
+        chat_id = user['chat_id']
+        is_lifetime = user.get('is_lifetime', False)
+        balance = user.get('referral_balance', 0)
+
+        if is_lifetime:
+            enqueue_task(
+                bot.send_message,
+                chat_id,
+                f"👑 Lifetime Member Monthly Link ({current_month}):\n{EVERY_MONTH_LINK}",
+                priority=3
+            )
+            users_collection.update_one(
+                {'_id': user['_id']},
+                {'$set': {'last_monthly_link_month': current_month}}
+            )
+        elif balance >= REFERRAL_COST:
+            users_collection.update_one(
+                {'_id': user['_id']},
+                {
+                    '$inc': {'referral_balance': -REFERRAL_COST, 'deducted_months': 1},
+                    '$set': {'last_monthly_link_month': current_month}
+                }
+            )
+            enqueue_task(
+                bot.send_message,
+                chat_id,
+                f"🎁 Monthly Daily Group Link ({current_month}):\n{EVERY_MONTH_LINK}\n\n"
+                f"ℹ️ 25 referrals deducted. Remaining balance: {balance - REFERRAL_COST}",
+                priority=3
+            )
+        else:
+            if user.get('total_referrals', 0) > 0:
+                enqueue_task(
+                    bot.send_message,
+                    chat_id,
+                    "⚠️ You have low balance referrals. Please refer and get link.",
+                    priority=3
+                )
+
 scheduler = BackgroundScheduler(timezone=ist)
 scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
+scheduler.add_job(send_monthly_referral_links, 'cron', day=1, hour=9, minute=0)
 scheduler.start()
 
 # ==========================================
@@ -275,6 +401,39 @@ def test_handler(message):
     print("Test command received")
     send_daily_notification()
     enqueue_task(bot.reply_to, message, "Test notification queued (Group 1, Group 2 & Group 3)!", priority=2)
+
+@bot.message_handler(commands=['referral'])
+def referral_stats_handler(message):
+    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
+        return
+
+    ref_starts = users_collection.count_documents({'source': 'referral'})
+    ref_g1 = users_collection.count_documents({'source': 'referral', 'link_sent': True})
+    ref_g2 = users_collection.count_documents({'source': 'referral', 'group2_link_sent': True})
+    ref_g3 = users_collection.count_documents({'source': 'referral', 'group3_link_sent': True})
+
+    dir_starts = users_collection.count_documents({'source': {'$ne': 'referral'}})
+    dir_g1 = users_collection.count_documents({'source': {'$ne': 'referral'}, 'link_sent': True})
+    dir_g2 = users_collection.count_documents({'source': {'$ne': 'referral'}, 'group2_link_sent': True})
+    dir_g3 = users_collection.count_documents({'source': {'$ne': 'referral'}, 'group3_link_sent': True})
+
+    lifetime_count = users_collection.count_documents({'is_lifetime': True})
+
+    msg = (
+        f"📊 Source-wise Referral Report\n\n"
+        f"🔗 VIA REFERRAL:\n"
+        f"• Bot Starts: {ref_starts}\n"
+        f"• Group 1 Buyers: {ref_g1}\n"
+        f"• Group 2 Buyers: {ref_g2}\n"
+        f"• Group 3 Buyers: {ref_g3}\n\n"
+        f"🌐 DIRECT (Organic):\n"
+        f"• Bot Starts: {dir_starts}\n"
+        f"• Group 1 Buyers: {dir_g1}\n"
+        f"• Group 2 Buyers: {dir_g2}\n"
+        f"• Group 3 Buyers: {dir_g3}\n\n"
+        f"👑 Lifetime Members (1000+ refs): {lifetime_count}"
+    )
+    enqueue_task(bot.reply_to, message, msg, priority=2)
 
 @bot.message_handler(commands=['stats'])
 def stats_handler(message):
@@ -334,7 +493,12 @@ def stats_handler(message):
 
 @bot.message_handler(commands=['start'])
 def start_handler(message):
-    save_user(message.chat.id)
+    referrer_id = None
+    parts = message.text.split()
+    if len(parts) > 1 and parts[1].startswith('ref_'):
+        referrer_id = parts[1].replace('ref_', '').strip()
+
+    save_user(message.chat.id, referrer_id=referrer_id)
     markup = get_main_markup()
 
     caption = (
@@ -380,7 +544,6 @@ def send_qr_code(chat_id, price):
     )
     enqueue_task(bot.send_photo, chat_id, bio, caption=caption, priority=1)
 
-# Group 1 Buy Now
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now")
 def handle_buy_now(call):
     try:
@@ -395,7 +558,6 @@ def handle_buy_now(call):
     )
     send_qr_code(call.message.chat.id, "299")
 
-# Group 2 Buy Now
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now_group2")
 def handle_buy_now_group2(call):
     try:
@@ -410,7 +572,6 @@ def handle_buy_now_group2(call):
     )
     send_qr_code(call.message.chat.id, GROUP2_PRICE)
 
-# Group 3 Buy Now
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now_group3")
 def handle_buy_now_group3(call):
     try:
@@ -425,7 +586,6 @@ def handle_buy_now_group3(call):
     )
     send_qr_code(call.message.chat.id, GROUP3_PRICE)
 
-# Turn off Group 1 Reminders
 @bot.callback_query_handler(func=lambda call: call.data == "disable_reminder")
 def handle_disable_reminder(call):
     chat_id_str = str(call.message.chat.id)
@@ -446,7 +606,6 @@ def handle_disable_reminder(call):
         priority=2
     )
 
-# Stop Group 2 Notifications
 @bot.callback_query_handler(func=lambda call: call.data == "stop_group2_notif")
 def handle_stop_group2_notif(call):
     chat_id_str = str(call.message.chat.id)
@@ -467,7 +626,6 @@ def handle_stop_group2_notif(call):
         priority=2
     )
 
-# Stop Group 3 Notifications
 @bot.callback_query_handler(func=lambda call: call.data == "stop_group3_notif")
 def handle_stop_group3_notif(call):
     chat_id_str = str(call.message.chat.id)
@@ -485,6 +643,63 @@ def handle_stop_group3_notif(call):
         bot.send_message,
         call.message.chat.id,
         "🔕 குரூப் 3 அறிவிப்புகள் நிறுத்தப்பட்டுள்ளன.\n(Group 3 notifications have been turned off.)",
+        priority=2
+    )
+
+# Your Referral Link button
+@bot.callback_query_handler(func=lambda call: call.data == "my_ref_link")
+def handle_my_ref_link(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    chat_id_str = str(call.message.chat.id)
+    ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{chat_id_str}"
+    enqueue_task(
+        bot.send_message,
+        call.message.chat.id,
+        f"கீழே உள்ள லிங்க்கை பயன்படுத்தி நண்பர்களை சேர்க்கவும்\n\n{ref_link}",
+        priority=1
+    )
+
+# Total Referral & Expiry Date button
+@bot.callback_query_handler(func=lambda call: call.data == "my_ref_stats")
+def handle_my_ref_stats(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    chat_id_str = str(call.message.chat.id)
+    user = users_collection.find_one({'_id': chat_id_str}) or {}
+    total_refs = user.get('total_referrals', 0)
+    balance = user.get('referral_balance', 0)
+    is_lifetime = user.get('is_lifetime', False)
+
+    if is_lifetime:
+        expiry_text = "Lifetime Membership 👑"
+    else:
+        months_left = balance // REFERRAL_COST
+        expiry_text = f"{months_left} Month(s)"
+
+    msg = (
+        f"📊 Your Referral Status:\n\n"
+        f"👥 Total Referrals: {total_refs}\n"
+        f"💰 Balance Referrals: {balance}\n"
+        f"⏳ Validity / Expiry: {expiry_text}"
+    )
+    enqueue_task(bot.send_message, call.message.chat.id, msg, priority=1)
+
+# ==========================================
+# DELAYED REFERRAL MESSAGE (1 HOUR AFTER G1)
+# ==========================================
+def send_referral_info_after_1_hour(chat_id):
+    time.sleep(3600)
+    enqueue_task(
+        bot.send_photo,
+        chat_id,
+        REFERRAL_IMAGE_URL,
+        caption=REFERRAL_CAPTION,
+        reply_markup=get_referral_markup(),
         priority=2
     )
 
@@ -556,6 +771,8 @@ def process_payment_after_delay(message, chat_id_str, today_date, current_time, 
         )
         purchase_title = "🛒 New Book Purchase - Group 1 (Link Sent)!"
 
+        Thread(target=send_referral_info_after_1_hour, args=(chat_id_str,), daemon=True).start()
+
     enqueue_task(bot.reply_to, message, reply_text, priority=1)
 
     if ADMIN_CHAT_ID:
@@ -575,7 +792,6 @@ def handle_photo(message):
     today_date = datetime.now(ist).strftime('%Y-%m-%d')
     current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
 
-    # Buy Now கிளிக் செய்திருந்தால் மட்டுமே அனுமதிக்கும்; ஒரே நேரத்தில் 2 போட்டோ அனுப்பினாலும் ஒருமுறை மட்டுமே எடுத்துக்கொள்ளும்
     user = users_collection.find_one_and_update(
         {'_id': chat_id_str, 'payment_started': True},
         {'$set': {'payment_started': False}}
