@@ -84,6 +84,7 @@ REFERRAL_CAPTION = (
 REFERRAL_COST = 25
 LIFETIME_THRESHOLD = 1000
 FRIEND_COMMISSION_PER_G1 = 60  # Rs. 60 per Group 1 purchase
+MAX_SCREENSHOT_ATTEMPTS = 3
 
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
@@ -160,6 +161,7 @@ def save_user(chat_id, referrer_id=None):
             'group3_reminder_disabled': False,
             'payment_stage': 'group1',
             'payment_started': False,
+            'rejection_count': 0,
             'start_date': today_date,
             'source': 'referral' if is_valid_ref else 'direct',
             'referrer_id': str(referrer_id) if is_valid_ref else None,
@@ -654,47 +656,43 @@ def send_qr_code(chat_id, price):
     )
     enqueue_task(bot.send_photo, chat_id, bio, caption=caption, priority=1)
 
-@bot.callback_query_handler(func=lambda call: call.data == "buy_now")
-def handle_buy_now(call):
+def handle_buy_now_stage(call, stage, price):
     try:
         bot.answer_callback_query(call.id)
     except Exception:
         pass
     chat_id_str = str(call.message.chat.id)
+    user = users_collection.find_one({'_id': chat_id_str}) or {}
+    rejections = user.get('rejection_count', 0)
+
+    if rejections >= MAX_SCREENSHOT_ATTEMPTS:
+        enqueue_task(
+            bot.send_message,
+            call.message.chat.id,
+            "You have reached the maximum of 3 screenshot attempts. Please contact the admin for assistance.",
+            reply_markup=get_contact_admin_markup(),
+            priority=1
+        )
+        return
+
     users_collection.update_one(
         {'_id': chat_id_str},
-        {'$set': {'payment_stage': 'group1', 'payment_started': True}},
+        {'$set': {'payment_stage': stage, 'payment_started': True}},
         upsert=True
     )
-    send_qr_code(call.message.chat.id, "299")
+    send_qr_code(call.message.chat.id, price)
+
+@bot.callback_query_handler(func=lambda call: call.data == "buy_now")
+def handle_buy_now(call):
+    handle_buy_now_stage(call, 'group1', "299")
 
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now_group2")
 def handle_buy_now_group2(call):
-    try:
-        bot.answer_callback_query(call.id)
-    except Exception:
-        pass
-    chat_id_str = str(call.message.chat.id)
-    users_collection.update_one(
-        {'_id': chat_id_str},
-        {'$set': {'payment_stage': 'group2', 'payment_started': True}},
-        upsert=True
-    )
-    send_qr_code(call.message.chat.id, GROUP2_PRICE)
+    handle_buy_now_stage(call, 'group2', GROUP2_PRICE)
 
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now_group3")
 def handle_buy_now_group3(call):
-    try:
-        bot.answer_callback_query(call.id)
-    except Exception:
-        pass
-    chat_id_str = str(call.message.chat.id)
-    users_collection.update_one(
-        {'_id': chat_id_str},
-        {'$set': {'payment_stage': 'group3', 'payment_started': True}},
-        upsert=True
-    )
-    send_qr_code(call.message.chat.id, GROUP3_PRICE)
+    handle_buy_now_stage(call, 'group3', GROUP3_PRICE)
 
 @bot.callback_query_handler(func=lambda call: call.data == "disable_reminder")
 def handle_disable_reminder(call):
@@ -843,7 +841,8 @@ def handle_admin_decision(call):
                         'chat_id': user_id,
                         'group3_link_sent': True,
                         'group3_purchase_date': today_date,
-                        'group3_purchase_time': current_time
+                        'group3_purchase_time': current_time,
+                        'rejection_count': 0
                     }
                 },
                 upsert=True
@@ -862,7 +861,8 @@ def handle_admin_decision(call):
                         'chat_id': user_id,
                         'group2_link_sent': True,
                         'group2_purchase_date': today_date,
-                        'group2_purchase_time': current_time
+                        'group2_purchase_time': current_time,
+                        'rejection_count': 0
                     }
                 },
                 upsert=True
@@ -881,7 +881,8 @@ def handle_admin_decision(call):
                         'chat_id': user_id,
                         'link_sent': True,
                         'purchase_date': today_date,
-                        'purchase_time': current_time
+                        'purchase_time': current_time,
+                        'rejection_count': 0
                     },
                     '$setOnInsert': {
                         'reminder_disabled': False,
@@ -921,17 +922,51 @@ def handle_admin_decision(call):
         except Exception:
             pass
 
-        reject_msg = (
-            "This screenshot appears to be edited or fake. "
-            "Please contact the admin for assistance."
+        updated_user = users_collection.find_one_and_update(
+            {'_id': user_id},
+            {'$inc': {'rejection_count': 1}},
+            upsert=True,
+            return_document=True
         )
-        enqueue_task(
-            bot.send_message,
-            user_id,
-            reject_msg,
-            reply_markup=get_contact_admin_markup(),
-            priority=1
-        )
+        new_count = updated_user.get('rejection_count', 1)
+        remaining = max(0, MAX_SCREENSHOT_ATTEMPTS - new_count)
+
+        if new_count < MAX_SCREENSHOT_ATTEMPTS:
+            # Allow user to resend immediately without clicking Buy Now again
+            users_collection.update_one(
+                {'_id': user_id},
+                {'$set': {'payment_started': True}}
+            )
+            reject_msg = (
+                f"This screenshot is fake or editable.\n"
+                f"Please resend the original payment screenshot.\n\n"
+                f"⚠️ You have {remaining} attempt(s) remaining (Total {MAX_SCREENSHOT_ATTEMPTS} attempts)."
+            )
+            enqueue_task(
+                bot.send_message,
+                user_id,
+                reject_msg,
+                priority=1
+            )
+            status_label = f"❌ REJECTED (Attempt {new_count}/{MAX_SCREENSHOT_ATTEMPTS})"
+        else:
+            users_collection.update_one(
+                {'_id': user_id},
+                {'$set': {'payment_started': False}}
+            )
+            reject_msg = (
+                f"This screenshot is fake or editable.\n"
+                f"You have reached the maximum of {MAX_SCREENSHOT_ATTEMPTS} attempts.\n"
+                f"Please contact the admin for assistance."
+            )
+            enqueue_task(
+                bot.send_message,
+                user_id,
+                reject_msg,
+                reply_markup=get_contact_admin_markup(),
+                priority=1
+            )
+            status_label = f"❌ REJECTED (Max {MAX_SCREENSHOT_ATTEMPTS}/{MAX_SCREENSHOT_ATTEMPTS} reached)"
 
         # Update admin message caption to remove buttons and show status
         old_caption = call.message.caption or ""
@@ -939,7 +974,7 @@ def handle_admin_decision(call):
             bot.edit_message_caption,
             chat_id=call.message.chat.id,
             message_id=call.message.message_id,
-            caption=f"{old_caption}\n\n❌ REJECTED",
+            caption=f"{old_caption}\n\n{status_label}",
             reply_markup=None,
             priority=2
         )
@@ -951,6 +986,21 @@ def handle_admin_decision(call):
 def handle_photo(message):
     chat_id_str = str(message.chat.id)
     current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
+
+    user_check = users_collection.find_one({'_id': chat_id_str})
+    if not user_check or not user_check.get('payment_started'):
+        return
+
+    rejections = user_check.get('rejection_count', 0)
+    if rejections >= MAX_SCREENSHOT_ATTEMPTS:
+        enqueue_task(
+            bot.reply_to,
+            message,
+            f"You have reached the maximum of {MAX_SCREENSHOT_ATTEMPTS} screenshot attempts. Please contact the admin.",
+            reply_markup=get_contact_admin_markup(),
+            priority=1
+        )
+        return
 
     user = users_collection.find_one_and_update(
         {'_id': chat_id_str, 'payment_started': True},
@@ -978,13 +1028,15 @@ def handle_photo(message):
     else:
         group_label = "Group 1"
 
-    enqueue_task(bot.reply_to, message, "Verifying screenshot ⏳⌛⏳", priority=1)
+    attempt_num = rejections + 1
+    enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 10 minutes.", priority=1)
 
     if ADMIN_CHAT_ID:
         username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
         admin_caption = (
             f"📌 Source: {source_label}\n"
-            f"🛒 Group: {group_label}\n\n"
+            f"🛒 Group: {group_label}\n"
+            f"🔢 Attempt: {attempt_num}/{MAX_SCREENSHOT_ATTEMPTS}\n\n"
             f"🆔 User ID: {chat_id_str}\n"
             f"👤 Username: {username}\n"
             f"📅 Date & Time: {current_time}"
