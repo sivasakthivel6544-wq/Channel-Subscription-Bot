@@ -268,6 +268,19 @@ def get_referral_markup():
     markup.add(InlineKeyboardButton("📊 Total Referral & Expiry Date", callback_data="my_ref_stats"))
     return markup
 
+def get_admin_approval_markup(user_id, stage):
+    markup = InlineKeyboardMarkup()
+    markup.add(
+        InlineKeyboardButton("✅ Approve", callback_data=f"approve_{stage}_{user_id}"),
+        InlineKeyboardButton("❌ Reject", callback_data=f"reject_{stage}_{user_id}")
+    )
+    return markup
+
+def get_contact_admin_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("💬 Contact Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
+    return markup
+
 # ==========================================
 # DAILY & MONTHLY NOTIFICATION JOBS
 # ==========================================
@@ -801,92 +814,142 @@ def send_referral_info_after_1_hour(chat_id):
     )
 
 # ==========================================
-# DELAYED LINK SENDER (10 SECONDS WAIT)
+# ADMIN APPROVE / REJECT HANDLERS
 # ==========================================
-def process_payment_after_delay(message, chat_id_str, today_date, current_time, stage):
-    time.sleep(10)
+@bot.callback_query_handler(func=lambda call: call.data.startswith("approve_") or call.data.startswith("reject_"))
+def handle_admin_decision(call):
+    if ADMIN_CHAT_ID and str(call.message.chat.id) != str(ADMIN_CHAT_ID):
+        return
 
-    if stage == 'group3':
-        users_collection.update_one(
-            {'_id': chat_id_str},
-            {
-                '$set': {
-                    'chat_id': chat_id_str,
-                    'group3_link_sent': True,
-                    'group3_purchase_date': today_date,
-                    'group3_purchase_time': current_time
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"💎 Welcome to Main Group-3!\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP3_LINK}"
-        )
-        purchase_title = "💎 New Group 3 Purchase (Link Sent)!"
-    elif stage == 'group2':
-        users_collection.update_one(
-            {'_id': chat_id_str},
-            {
-                '$set': {
-                    'chat_id': chat_id_str,
-                    'group2_link_sent': True,
-                    'group2_purchase_date': today_date,
-                    'group2_purchase_time': current_time
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"🔥 Welcome to Main Group-2!\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP2_LINK}"
-        )
-        purchase_title = "🔥 New Group 2 Purchase (Link Sent)!"
-    else:
-        users_collection.update_one(
-            {'_id': chat_id_str},
-            {
-                '$set': {
-                    'chat_id': chat_id_str,
-                    'link_sent': True,
-                    'purchase_date': today_date,
-                    'purchase_time': current_time
+    parts = call.data.split("_", 2)
+    if len(parts) != 3:
+        return
+
+    action, stage, user_id = parts
+    today_date = datetime.now(ist).strftime('%Y-%m-%d')
+    current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
+
+    if action == "approve":
+        try:
+            bot.answer_callback_query(call.id, "✅ Payment Approved!")
+        except Exception:
+            pass
+
+        if stage == 'group3':
+            users_collection.update_one(
+                {'_id': user_id},
+                {
+                    '$set': {
+                        'chat_id': user_id,
+                        'group3_link_sent': True,
+                        'group3_purchase_date': today_date,
+                        'group3_purchase_time': current_time
+                    }
                 },
-                '$setOnInsert': {
-                    'reminder_disabled': False,
-                    'group2_link_sent': False,
-                    'group2_reminder_disabled': False,
-                    'group3_link_sent': False,
-                    'group3_reminder_disabled': False
-                }
-            },
-            upsert=True
+                upsert=True
+            )
+            reply_text = (
+                f"💎 Welcome to Main Group-3!\n\n"
+                f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP3_LINK}"
+            )
+            status_label = "✅ APPROVED (Group 3 Link Sent)"
+
+        elif stage == 'group2':
+            users_collection.update_one(
+                {'_id': user_id},
+                {
+                    '$set': {
+                        'chat_id': user_id,
+                        'group2_link_sent': True,
+                        'group2_purchase_date': today_date,
+                        'group2_purchase_time': current_time
+                    }
+                },
+                upsert=True
+            )
+            reply_text = (
+                f"🔥 Welcome to Main Group-2!\n\n"
+                f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP2_LINK}"
+            )
+            status_label = "✅ APPROVED (Group 2 Link Sent)"
+
+        else:
+            users_collection.update_one(
+                {'_id': user_id},
+                {
+                    '$set': {
+                        'chat_id': user_id,
+                        'link_sent': True,
+                        'purchase_date': today_date,
+                        'purchase_time': current_time
+                    },
+                    '$setOnInsert': {
+                        'reminder_disabled': False,
+                        'group2_link_sent': False,
+                        'group2_reminder_disabled': False,
+                        'group3_link_sent': False,
+                        'group3_reminder_disabled': False
+                    }
+                },
+                upsert=True
+            )
+            reply_text = (
+                f"15 Groups inside Main Group-1.\n\n"
+                f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
+            )
+            status_label = "✅ APPROVED (Group 1 Link Sent)"
+
+            Thread(target=send_referral_info_after_1_hour, args=(user_id,), daemon=True).start()
+
+        # Send link to user
+        enqueue_task(bot.send_message, user_id, reply_text, priority=1)
+
+        # Update admin message caption to remove buttons and show status
+        old_caption = call.message.caption or ""
+        enqueue_task(
+            bot.edit_message_caption,
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=f"{old_caption}\n\n{status_label}",
+            reply_markup=None,
+            priority=2
         )
-        reply_text = (
-            f"15 Groups inside Main Group-1.\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
+
+    elif action == "reject":
+        try:
+            bot.answer_callback_query(call.id, "❌ Payment Rejected!")
+        except Exception:
+            pass
+
+        reject_msg = (
+            "This screenshot appears to be edited or fake. "
+            "Please contact the admin for assistance."
         )
-        purchase_title = "🛒 New Book Purchase - Group 1 (Link Sent)!"
-
-        Thread(target=send_referral_info_after_1_hour, args=(chat_id_str,), daemon=True).start()
-
-    enqueue_task(bot.reply_to, message, reply_text, priority=1)
-
-    if ADMIN_CHAT_ID:
-        username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
-        admin_msg = (
-            f"{purchase_title}\n\n"
-            f"🆔 User ID: {chat_id_str}\n"
-            f"👤 Username: {username}\n"
-            f"📅 Date & Time: {current_time}"
+        enqueue_task(
+            bot.send_message,
+            user_id,
+            reject_msg,
+            reply_markup=get_contact_admin_markup(),
+            priority=1
         )
-        enqueue_task(bot.send_message, ADMIN_CHAT_ID, admin_msg, priority=2)
 
-# HANDLE PHOTO
+        # Update admin message caption to remove buttons and show status
+        old_caption = call.message.caption or ""
+        enqueue_task(
+            bot.edit_message_caption,
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            caption=f"{old_caption}\n\n❌ REJECTED",
+            reply_markup=None,
+            priority=2
+        )
+
+# ==========================================
+# HANDLE PHOTO (FORWARD TO ADMIN FOR APPROVAL)
+# ==========================================
 @bot.message_handler(content_types=['photo'])
 def handle_photo(message):
     chat_id_str = str(message.chat.id)
-    today_date = datetime.now(ist).strftime('%Y-%m-%d')
     current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
 
     user = users_collection.find_one_and_update(
@@ -898,13 +961,43 @@ def handle_photo(message):
 
     stage = user.get('payment_stage', 'group1')
 
+    # Determine source
+    referrer_id = user.get('referrer_id')
+    if FRIEND_CHAT_ID and referrer_id and str(referrer_id) == str(FRIEND_CHAT_ID):
+        source_label = "Friend Referral"
+    elif referrer_id or user.get('source') == 'referral':
+        source_label = "Your Referral"
+    else:
+        source_label = "Direct (Organic)"
+
+    # Determine group label
+    if stage == 'group3':
+        group_label = "Group 3"
+    elif stage == 'group2':
+        group_label = "Group 2"
+    else:
+        group_label = "Group 1"
+
     enqueue_task(bot.reply_to, message, "Verifying screenshot ⏳⌛⏳", priority=1)
 
-    Thread(
-        target=process_payment_after_delay,
-        args=(message, chat_id_str, today_date, current_time, stage),
-        daemon=True
-    ).start()
+    if ADMIN_CHAT_ID:
+        username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
+        admin_caption = (
+            f"📌 Source: {source_label}\n"
+            f"🛒 Group: {group_label}\n\n"
+            f"🆔 User ID: {chat_id_str}\n"
+            f"👤 Username: {username}\n"
+            f"📅 Date & Time: {current_time}"
+        )
+        photo_file_id = message.photo[-1].file_id
+        enqueue_task(
+            bot.send_photo,
+            ADMIN_CHAT_ID,
+            photo_file_id,
+            caption=admin_caption,
+            reply_markup=get_admin_approval_markup(chat_id_str, stage),
+            priority=1
+        )
 
 if __name__ == '__main__':
     keep_alive()
