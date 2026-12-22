@@ -237,7 +237,6 @@ def get_main_markup():
 
 def get_friend_markup():
     markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("🔗 My Referral Link", callback_data="friend_ref_link"))
     markup.add(InlineKeyboardButton("📊 Daily Report", callback_data="friend_daily_report"))
     return markup
 
@@ -580,21 +579,6 @@ def start_handler(message):
 # ==========================================
 # CALLBACK HANDLERS (QR & BUTTONS)
 # ==========================================
-@bot.callback_query_handler(func=lambda call: call.data == "friend_ref_link")
-def handle_friend_ref_link(call):
-    try:
-        bot.answer_callback_query(call.id)
-    except Exception:
-        pass
-    chat_id_str = str(call.message.chat.id)
-    ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{chat_id_str}"
-    enqueue_task(
-        bot.send_message,
-        call.message.chat.id,
-        f"🔗 Your Referral Link:\n\n{ref_link}",
-        priority=1
-    )
-
 @bot.callback_query_handler(func=lambda call: call.data == "friend_daily_report")
 def handle_friend_daily_report(call):
     try:
@@ -620,7 +604,7 @@ def handle_friend_daily_report(call):
             label = f"Yesterday ({d_str})"
         else:
             label = d_str
-        lines.append(f"• {label}: {g1_count} × ₹{FRIEND_COMMISSION_PER_G1} = ₹{income}")
+        lines.append(f"• {label}: ₹{income}")
 
     total_g1_all_time = users_collection.count_documents({
         'referrer_id': chat_id_str,
