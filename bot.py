@@ -37,7 +37,7 @@ UPI_ID = os.getenv('UPI_ID', 'your_upi_id@upi')
 CONTACT_USERNAME = os.getenv('CONTACT_USERNAME', 'your_username')
 WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://yourwebsite.com')
 ADMIN_CHAT_ID = os.getenv('ADMIN_CHAT_ID')
-FRIEND_CHAT_ID = os.getenv('FRIEND_CHAT_ID')  # <-- Add your friend's Chat ID in Render
+FRIEND_CHAT_ID = os.getenv('FRIEND_CHAT_ID')
 
 # Group 1 Settings
 BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourgroup1link.com')
@@ -87,6 +87,7 @@ LIFETIME_THRESHOLD = 1000
 FRIEND_COMMISSION_PER_G1 = 60  # Rs. 60 per Group 1 purchase
 MAX_SCREENSHOT_ATTEMPTS = 3
 AUTO_APPROVE_SECONDS = 600  # 10 minutes
+REFERRAL_DELAY_SECONDS = 3600  # 1 hour
 
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
@@ -164,6 +165,11 @@ def save_user(chat_id, referrer_id=None):
             'payment_stage': 'group1',
             'payment_started': False,
             'pending_submission_id': None,
+            'auto_approve_at': None,
+            'admin_msg_id': None,
+            'admin_caption': None,
+            'referral_info_at': None,
+            'referral_info_sent': False,
             'rejection_count': 0,
             'start_date': today_date,
             'source': 'referral' if is_valid_ref else 'direct',
@@ -285,6 +291,159 @@ def get_contact_admin_markup():
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("💬 Contact Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
     return markup
+
+# ==========================================
+# APPROVAL HELPER & PERSISTENT TIMER JOBS
+# ==========================================
+def approve_and_send_link(user_id, stage, status_prefix="✅ APPROVED"):
+    today_date = datetime.now(ist).strftime('%Y-%m-%d')
+    current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
+    now_ts = time.time()
+
+    if stage == 'group3':
+        users_collection.update_one(
+            {'_id': user_id},
+            {
+                '$set': {
+                    'chat_id': user_id,
+                    'group3_link_sent': True,
+                    'group3_purchase_date': today_date,
+                    'group3_purchase_time': current_time,
+                    'rejection_count': 0,
+                    'pending_submission_id': None,
+                    'auto_approve_at': None,
+                    'admin_msg_id': None,
+                    'admin_caption': None
+                }
+            },
+            upsert=True
+        )
+        reply_text = (
+            f"💎 Welcome to Main Group-3!\n\n"
+            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP3_LINK}"
+        )
+        status_label = f"{status_prefix} (Group 3 Link Sent)"
+
+    elif stage == 'group2':
+        users_collection.update_one(
+            {'_id': user_id},
+            {
+                '$set': {
+                    'chat_id': user_id,
+                    'group2_link_sent': True,
+                    'group2_purchase_date': today_date,
+                    'group2_purchase_time': current_time,
+                    'rejection_count': 0,
+                    'pending_submission_id': None,
+                    'auto_approve_at': None,
+                    'admin_msg_id': None,
+                    'admin_caption': None
+                }
+            },
+            upsert=True
+        )
+        reply_text = (
+            f"🔥 Welcome to Main Group-2!\n\n"
+            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP2_LINK}"
+        )
+        status_label = f"{status_prefix} (Group 2 Link Sent)"
+
+    else:
+        users_collection.update_one(
+            {'_id': user_id},
+            {
+                '$set': {
+                    'chat_id': user_id,
+                    'link_sent': True,
+                    'purchase_date': today_date,
+                    'purchase_time': current_time,
+                    'rejection_count': 0,
+                    'pending_submission_id': None,
+                    'auto_approve_at': None,
+                    'admin_msg_id': None,
+                    'admin_caption': None,
+                    'referral_info_at': now_ts + REFERRAL_DELAY_SECONDS,
+                    'referral_info_sent': False
+                },
+                '$setOnInsert': {
+                    'reminder_disabled': False,
+                    'group2_link_sent': False,
+                    'group2_reminder_disabled': False,
+                    'group3_link_sent': False,
+                    'group3_reminder_disabled': False
+                }
+            },
+            upsert=True
+        )
+        reply_text = (
+            f"15 Groups inside Main Group-1.\n\n"
+            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
+        )
+        status_label = f"{status_prefix} (Group 1 Link Sent)"
+
+    enqueue_task(bot.send_message, user_id, reply_text, priority=1)
+    return status_label
+
+def check_pending_timers():
+    """Runs every 1 minute to process 10-min auto-approvals & 1-hr referral promos safely across restarts."""
+    now_ts = time.time()
+
+    # 1. Check 10-minute auto-approve deadlines
+    pending_users = list(users_collection.find({
+        'pending_submission_id': {'$ne': None},
+        'auto_approve_at': {'$ne': None, '$lte': now_ts}
+    }))
+
+    for user in pending_users:
+        user_id = user['_id']
+        sub_id = user.get('pending_submission_id')
+        stage = user.get('payment_stage', 'group1')
+        admin_msg_id = user.get('admin_msg_id')
+        old_caption = user.get('admin_caption') or ''
+
+        # Atomic lock to prevent duplicate link sending if admin clicks Approve at the same moment
+        locked = users_collection.find_one_and_update(
+            {'_id': user_id, 'pending_submission_id': sub_id},
+            {'$set': {'pending_submission_id': None, 'auto_approve_at': None}}
+        )
+        if not locked:
+            continue
+
+        status_label = approve_and_send_link(user_id, stage, status_prefix="⏰ AUTO-APPROVED (10 mins)")
+
+        if ADMIN_CHAT_ID and admin_msg_id:
+            enqueue_task(
+                bot.edit_message_caption,
+                chat_id=ADMIN_CHAT_ID,
+                message_id=admin_msg_id,
+                caption=f"{old_caption}\n\n{status_label}",
+                reply_markup=None,
+                priority=2
+            )
+
+    # 2. Check 1-hour delayed referral promo messages
+    ref_due_users = list(users_collection.find({
+        'referral_info_sent': False,
+        'referral_info_at': {'$ne': None, '$lte': now_ts}
+    }))
+
+    for user in ref_due_users:
+        user_id = user['_id']
+        locked = users_collection.find_one_and_update(
+            {'_id': user_id, 'referral_info_sent': False},
+            {'$set': {'referral_info_sent': True, 'referral_info_at': None}}
+        )
+        if not locked:
+            continue
+
+        enqueue_task(
+            bot.send_photo,
+            user_id,
+            REFERRAL_IMAGE_URL,
+            caption=REFERRAL_CAPTION,
+            reply_markup=get_referral_markup(),
+            priority=2
+        )
 
 # ==========================================
 # DAILY & MONTHLY NOTIFICATION JOBS
@@ -426,6 +585,7 @@ def send_monthly_referral_links():
 scheduler = BackgroundScheduler(timezone=ist)
 scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
 scheduler.add_job(send_monthly_referral_links, 'cron', day=1, hour=9, minute=0)
+scheduler.add_job(check_pending_timers, 'interval', minutes=1)
 scheduler.start()
 
 # ==========================================
@@ -468,10 +628,14 @@ def referral_stats_handler(message):
     if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
         return
 
-    ref_starts = users_collection.count_documents({'source': 'referral'})
-    ref_g1 = users_collection.count_documents({'source': 'referral', 'link_sent': True})
-    ref_g2 = users_collection.count_documents({'source': 'referral', 'group2_link_sent': True})
-    ref_g3 = users_collection.count_documents({'source': 'referral', 'group3_link_sent': True})
+    ref_query = {'source': 'referral'}
+    if FRIEND_CHAT_ID:
+        ref_query['referrer_id'] = {'$ne': str(FRIEND_CHAT_ID)}
+
+    ref_starts = users_collection.count_documents(ref_query)
+    ref_g1 = users_collection.count_documents({**ref_query, 'link_sent': True})
+    ref_g2 = users_collection.count_documents({**ref_query, 'group2_link_sent': True})
+    ref_g3 = users_collection.count_documents({**ref_query, 'group3_link_sent': True})
 
     dir_starts = users_collection.count_documents({'source': {'$ne': 'referral'}})
     dir_g1 = users_collection.count_documents({'source': {'$ne': 'referral'}, 'link_sent': True})
@@ -482,7 +646,7 @@ def referral_stats_handler(message):
 
     msg = (
         f"📊 Source-wise Referral Report\n\n"
-        f"🔗 VIA REFERRAL:\n"
+        f"🔗 VIA REFERRAL (Excluding Friend):\n"
         f"• Bot Starts: {ref_starts}\n"
         f"• Group 1 Buyers: {ref_g1}\n"
         f"• Group 2 Buyers: {ref_g2}\n"
@@ -801,127 +965,6 @@ def handle_my_ref_stats(call):
     enqueue_task(bot.send_message, call.message.chat.id, msg, priority=1)
 
 # ==========================================
-# DELAYED REFERRAL MESSAGE (1 HOUR AFTER G1)
-# ==========================================
-def send_referral_info_after_1_hour(chat_id):
-    time.sleep(3600)
-    enqueue_task(
-        bot.send_photo,
-        chat_id,
-        REFERRAL_IMAGE_URL,
-        caption=REFERRAL_CAPTION,
-        reply_markup=get_referral_markup(),
-        priority=2
-    )
-
-# ==========================================
-# APPROVAL & 10-MINUTE AUTO-APPROVE HELPERS
-# ==========================================
-def approve_and_send_link(user_id, stage, status_prefix="✅ APPROVED"):
-    today_date = datetime.now(ist).strftime('%Y-%m-%d')
-    current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
-
-    if stage == 'group3':
-        users_collection.update_one(
-            {'_id': user_id},
-            {
-                '$set': {
-                    'chat_id': user_id,
-                    'group3_link_sent': True,
-                    'group3_purchase_date': today_date,
-                    'group3_purchase_time': current_time,
-                    'rejection_count': 0,
-                    'pending_submission_id': None
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"💎 Welcome to Main Group-3!\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP3_LINK}"
-        )
-        status_label = f"{status_prefix} (Group 3 Link Sent)"
-
-    elif stage == 'group2':
-        users_collection.update_one(
-            {'_id': user_id},
-            {
-                '$set': {
-                    'chat_id': user_id,
-                    'group2_link_sent': True,
-                    'group2_purchase_date': today_date,
-                    'group2_purchase_time': current_time,
-                    'rejection_count': 0,
-                    'pending_submission_id': None
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"🔥 Welcome to Main Group-2!\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP2_LINK}"
-        )
-        status_label = f"{status_prefix} (Group 2 Link Sent)"
-
-    else:
-        users_collection.update_one(
-            {'_id': user_id},
-            {
-                '$set': {
-                    'chat_id': user_id,
-                    'link_sent': True,
-                    'purchase_date': today_date,
-                    'purchase_time': current_time,
-                    'rejection_count': 0,
-                    'pending_submission_id': None
-                },
-                '$setOnInsert': {
-                    'reminder_disabled': False,
-                    'group2_link_sent': False,
-                    'group2_reminder_disabled': False,
-                    'group3_link_sent': False,
-                    'group3_reminder_disabled': False
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"15 Groups inside Main Group-1.\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
-        )
-        status_label = f"{status_prefix} (Group 1 Link Sent)"
-
-        Thread(target=send_referral_info_after_1_hour, args=(user_id,), daemon=True).start()
-
-    enqueue_task(bot.send_message, user_id, reply_text, priority=1)
-    return status_label
-
-def auto_approve_after_10_minutes(user_id, stage, submission_id, admin_msg_info):
-    time.sleep(AUTO_APPROVE_SECONDS)
-
-    # Check if this submission is still pending (not yet approved or rejected by admin)
-    updated = users_collection.find_one_and_update(
-        {'_id': user_id, 'pending_submission_id': submission_id},
-        {'$set': {'pending_submission_id': None}}
-    )
-    if not updated:
-        return  # Admin already approved or rejected this screenshot
-
-    status_label = approve_and_send_link(user_id, stage, status_prefix="⏰ AUTO-APPROVED (10 mins)")
-
-    # Update admin message to remove Approve/Reject buttons and show auto-approved status
-    if ADMIN_CHAT_ID and admin_msg_info.get('message_id'):
-        old_caption = admin_msg_info.get('caption', '')
-        enqueue_task(
-            bot.edit_message_caption,
-            chat_id=ADMIN_CHAT_ID,
-            message_id=admin_msg_info['message_id'],
-            caption=f"{old_caption}\n\n{status_label}",
-            reply_markup=None,
-            priority=2
-        )
-
-# ==========================================
 # ADMIN APPROVE / REJECT HANDLERS
 # ==========================================
 @bot.callback_query_handler(func=lambda call: call.data.startswith("approve_") or call.data.startswith("reject_"))
@@ -936,6 +979,18 @@ def handle_admin_decision(call):
     action, stage, user_id = parts
 
     if action == "approve":
+        # Atomic check to prevent duplicate approvals/links
+        locked = users_collection.find_one_and_update(
+            {'_id': user_id, 'pending_submission_id': {'$ne': None}},
+            {'$set': {'pending_submission_id': None, 'auto_approve_at': None}}
+        )
+        if not locked:
+            try:
+                bot.answer_callback_query(call.id, "⚠️ Already processed!", show_alert=True)
+            except Exception:
+                pass
+            return
+
         try:
             bot.answer_callback_query(call.id, "✅ Payment Approved!")
         except Exception:
@@ -954,25 +1009,36 @@ def handle_admin_decision(call):
         )
 
     elif action == "reject":
+        # Atomic check to prevent double-rejection or rejecting an auto-approved submission
+        updated_user = users_collection.find_one_and_update(
+            {'_id': user_id, 'pending_submission_id': {'$ne': None}},
+            {
+                '$inc': {'rejection_count': 1},
+                '$set': {
+                    'pending_submission_id': None,
+                    'auto_approve_at': None,
+                    'admin_msg_id': None,
+                    'admin_caption': None
+                }
+            },
+            return_document=True
+        )
+        if not updated_user:
+            try:
+                bot.answer_callback_query(call.id, "⚠️ Already processed!", show_alert=True)
+            except Exception:
+                pass
+            return
+
         try:
             bot.answer_callback_query(call.id, "❌ Payment Rejected!")
         except Exception:
             pass
 
-        updated_user = users_collection.find_one_and_update(
-            {'_id': user_id},
-            {
-                '$inc': {'rejection_count': 1},
-                '$set': {'pending_submission_id': None}
-            },
-            upsert=True,
-            return_document=True
-        )
         new_count = updated_user.get('rejection_count', 1)
         remaining = max(0, MAX_SCREENSHOT_ATTEMPTS - new_count)
 
         if new_count < MAX_SCREENSHOT_ATTEMPTS:
-            # Allow user to resend immediately without clicking Buy Now again
             users_collection.update_one(
                 {'_id': user_id},
                 {'$set': {'payment_started': True}}
@@ -1019,7 +1085,7 @@ def handle_admin_decision(call):
         )
 
 # ==========================================
-# HANDLE PHOTO (FORWARD TO ADMIN + 10-MIN AUTO-APPROVE)
+# HANDLE PHOTO (FORWARD TO ADMIN + PERSISTENT 10-MIN TIMER)
 # ==========================================
 @bot.message_handler(content_types=['photo'])
 def handle_photo(message):
@@ -1041,20 +1107,33 @@ def handle_photo(message):
         )
         return
 
+    stage = user_check.get('payment_stage', 'group1')
+
+    # Prevent duplicate link sending if user already owns this stage
+    if (stage == 'group1' and user_check.get('link_sent')) or \
+       (stage == 'group2' and user_check.get('group2_link_sent')) or \
+       (stage == 'group3' and user_check.get('group3_link_sent')):
+        users_collection.update_one({'_id': chat_id_str}, {'$set': {'payment_started': False}})
+        return
+
     submission_id = str(uuid.uuid4())
+    auto_approve_at = time.time() + AUTO_APPROVE_SECONDS
+
     user = users_collection.find_one_and_update(
         {'_id': chat_id_str, 'payment_started': True},
-        {'$set': {'payment_started': False, 'pending_submission_id': submission_id}}
+        {
+            '$set': {
+                'payment_started': False,
+                'pending_submission_id': submission_id,
+                'auto_approve_at': auto_approve_at
+            }
+        }
     )
     if not user:
         return
 
-    # Show "uploading photo..." status animation to the user
     enqueue_task(bot.send_chat_action, chat_id_str, 'upload_photo', priority=1)
 
-    stage = user.get('payment_stage', 'group1')
-
-    # Determine source
     referrer_id = user.get('referrer_id')
     if FRIEND_CHAT_ID and referrer_id and str(referrer_id) == str(FRIEND_CHAT_ID):
         source_label = "Friend Referral"
@@ -1063,7 +1142,6 @@ def handle_photo(message):
     else:
         source_label = "Direct (Organic)"
 
-    # Determine group label
     if stage == 'group3':
         group_label = "Group 3"
     elif stage == 'group2':
@@ -1074,7 +1152,6 @@ def handle_photo(message):
     attempt_num = rejections + 1
     enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 10 minutes.", priority=1)
 
-    admin_msg_info = {'message_id': None, 'caption': ''}
     if ADMIN_CHAT_ID:
         username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
         admin_caption = (
@@ -1085,7 +1162,6 @@ def handle_photo(message):
             f"👤 Username: {username}\n"
             f"📅 Date & Time: {current_time}"
         )
-        admin_msg_info['caption'] = admin_caption
         photo_file_id = message.photo[-1].file_id
 
         def send_to_admin():
@@ -1095,16 +1171,12 @@ def handle_photo(message):
                 caption=admin_caption,
                 reply_markup=get_admin_approval_markup(chat_id_str, stage)
             )
-            admin_msg_info['message_id'] = sent.message_id
+            users_collection.update_one(
+                {'_id': chat_id_str, 'pending_submission_id': submission_id},
+                {'$set': {'admin_msg_id': sent.message_id, 'admin_caption': admin_caption}}
+            )
 
         enqueue_task(send_to_admin, priority=1)
-
-    # Start 10-minute auto-approve timer
-    Thread(
-        target=auto_approve_after_10_minutes,
-        args=(chat_id_str, stage, submission_id, admin_msg_info),
-        daemon=True
-    ).start()
 
 if __name__ == '__main__':
     keep_alive()
