@@ -45,30 +45,6 @@ DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/im
 DAILY_CAPTION = "📌 Don't miss out—unlock your premium access now."
 GROUP1_PRICE = os.getenv('GROUP1_PRICE', '299')
 
-# Group 2 Settings
-GROUP2_LINK = os.getenv('GROUP2_LINK', 'https://yourgroup2link.com')
-GROUP2_IMAGE_URL = os.getenv('GROUP2_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
-GROUP2_PRICE = os.getenv('GROUP2_PRICE', '499')
-GROUP2_CAPTION = (
-    "🔥 Special Offer: Join Group 2!\n\n"
-    "நீங்கள் Main Group 1-ல் இணைந்து சிறிது காலம் ஆகிவிட்டது.\n"
-    "இப்போது Main Group 2-ல் இணைய உடனே 'Buy Now' பட்டனை கிளிக் செய்யவும்.\n\n"
-    "You joined Main Group 1 a few days ago.\n"
-    "To join Main Group 2 now, click the 'Buy Now' button.\n"
-)
-
-# Group 3 Settings
-GROUP3_LINK = os.getenv('GROUP3_LINK', 'https://yourgroup3link.com')
-GROUP3_IMAGE_URL = os.getenv('GROUP3_IMAGE_URL', 'https://i.postimg.cc/QxD4RZbJ/20261216-204455.jpg')
-GROUP3_PRICE = os.getenv('GROUP3_PRICE', '399')
-GROUP3_CAPTION = (
-    "🔥 Special Offer: Join Group 3!\n\n"
-    "நீங்கள் Main Group 1 மற்றும் Group 2 இரண்டையும் வாங்கி சிறிது காலம் ஆகிவிட்டது.\n"
-    "அடுத்ததாக Main Group 3-ல் இணைய உடனே 'Buy Now' பட்டனை கிளிக் செய்யவும்.\n\n"
-    "You have purchased Main Group 1 and Group 2 a few days ago.\n"
-    "To join Main Group 3 next, click the 'Buy Now' button immediately.\n"
-)
-
 # ==========================================
 # FRIEND REFERRAL SETTINGS
 # ==========================================
@@ -124,7 +100,7 @@ def enqueue_task(func, *args, priority=2, **kwargs):
     """
     priority=1 : High (Start, Buy Now, Payment Screenshot & Links)
     priority=2 : Normal (Stats, Admin Alerts, Settings)
-    priority=3 : Low (Daily Broadcast Reminders, Group 2 & Group 3 Offers)
+    priority=3 : Low (Daily Broadcast Reminders)
     """
     send_queue.put((priority, next(_counter), func, args, kwargs))
 
@@ -145,10 +121,6 @@ def save_user(chat_id, referrer_id=None):
             'chat_id': chat_id_str,
             'link_sent': False,
             'reminder_disabled': False,
-            'group2_link_sent': False,
-            'group2_reminder_disabled': False,
-            'group3_link_sent': False,
-            'group3_reminder_disabled': False,
             'payment_stage': 'group1',
             'payment_started': False,
             'pending_submission_id': None,
@@ -188,20 +160,6 @@ def get_reminder_markup():
     markup.add(InlineKeyboardButton("🔕 Turn Off Reminders", callback_data="disable_reminder"))
     return markup
 
-def get_group2_markup():
-    markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now_group2"))
-    markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
-    markup.add(InlineKeyboardButton("🔕 Stop Notifications", callback_data="stop_group2_notif"))
-    return markup
-
-def get_group3_markup():
-    markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("💸 Buy Now", callback_data="buy_now_group3"))
-    markup.add(InlineKeyboardButton("💬 Message Admin", url=f"https://t.me/{CONTACT_USERNAME}"))
-    markup.add(InlineKeyboardButton("🔕 Stop Notifications", callback_data="stop_group3_notif"))
-    return markup
-
 def get_admin_approval_markup(user_id, stage):
     markup = InlineKeyboardMarkup()
     markup.add(
@@ -222,84 +180,31 @@ def approve_and_send_link(user_id, stage, status_prefix="✅ APPROVED"):
     today_date = datetime.now(ist).strftime('%Y-%m-%d')
     current_time = datetime.now(ist).strftime('%Y-%m-%d %H:%M:%S')
 
-    if stage == 'group3':
-        users_collection.update_one(
-            {'_id': user_id},
-            {
-                '$set': {
-                    'chat_id': user_id,
-                    'group3_link_sent': True,
-                    'group3_purchase_date': today_date,
-                    'group3_purchase_time': current_time,
-                    'rejection_count': 0,
-                    'pending_submission_id': None,
-                    'auto_approve_at': None,
-                    'admin_msg_id': None,
-                    'admin_caption': None
-                }
+    users_collection.update_one(
+        {'_id': user_id},
+        {
+            '$set': {
+                'chat_id': user_id,
+                'link_sent': True,
+                'purchase_date': today_date,
+                'purchase_time': current_time,
+                'rejection_count': 0,
+                'pending_submission_id': None,
+                'auto_approve_at': None,
+                'admin_msg_id': None,
+                'admin_caption': None
             },
-            upsert=True
-        )
-        reply_text = (
-            f"💎 Welcome to Main Group-3!\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP3_LINK}"
-        )
-        status_label = f"{status_prefix} (Group 3 Link Sent)"
-
-    elif stage == 'group2':
-        users_collection.update_one(
-            {'_id': user_id},
-            {
-                '$set': {
-                    'chat_id': user_id,
-                    'group2_link_sent': True,
-                    'group2_purchase_date': today_date,
-                    'group2_purchase_time': current_time,
-                    'rejection_count': 0,
-                    'pending_submission_id': None,
-                    'auto_approve_at': None,
-                    'admin_msg_id': None,
-                    'admin_caption': None
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"🔥 Welcome to Main Group-2!\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{GROUP2_LINK}"
-        )
-        status_label = f"{status_prefix} (Group 2 Link Sent)"
-
-    else:
-        users_collection.update_one(
-            {'_id': user_id},
-            {
-                '$set': {
-                    'chat_id': user_id,
-                    'link_sent': True,
-                    'purchase_date': today_date,
-                    'purchase_time': current_time,
-                    'rejection_count': 0,
-                    'pending_submission_id': None,
-                    'auto_approve_at': None,
-                    'admin_msg_id': None,
-                    'admin_caption': None
-                },
-                '$setOnInsert': {
-                    'reminder_disabled': False,
-                    'group2_link_sent': False,
-                    'group2_reminder_disabled': False,
-                    'group3_link_sent': False,
-                    'group3_reminder_disabled': False
-                }
-            },
-            upsert=True
-        )
-        reply_text = (
-            f"15 Groups inside Main Group-1.\n\n"
-            f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
-        )
-        status_label = f"{status_prefix} (Group 1 Link Sent)"
+            '$setOnInsert': {
+                'reminder_disabled': False
+            }
+        },
+        upsert=True
+    )
+    reply_text = (
+        f"15 Groups inside Main Group-1.\n\n"
+        f"Telegram's rules and policies are very strict right now. The group could be deleted or banned at any time, so please watch all videos quickly \n{BOOK_DOWNLOAD_LINK}"
+    )
+    status_label = f"{status_prefix} (Group 1 Link Sent)"
 
     enqueue_task(bot.send_message, user_id, reply_text, priority=1)
     return status_label
@@ -344,16 +249,15 @@ def check_pending_timers():
 # ==========================================
 def send_daily_notification():
     print("Daily job started")
-    today_dt = datetime.now(ist).date()
 
-    # 1. Group 1 reminder
+    # Group 1 reminder (only users who haven't bought Group 1)
     query_g1 = {
         'link_sent': {'$ne': True},
         'reminder_disabled': {'$ne': True}
     }
     users_g1 = list(users_collection.find(query_g1))
     print(f"Eligible users for Group 1 reminder: {len(users_g1)}")
-    
+
     markup_g1 = get_reminder_markup()
     for user in users_g1:
         if FRIEND_CHAT_ID and str(user.get('chat_id')) == str(FRIEND_CHAT_ID):
@@ -366,68 +270,6 @@ def send_daily_notification():
             reply_markup=markup_g1,
             priority=3
         )
-
-    # 2. Group 2 offer (2 days after G1)
-    query_g2 = {
-        'link_sent': True,
-        'group2_link_sent': {'$ne': True},
-        'group2_reminder_disabled': {'$ne': True}
-    }
-    users_g2 = list(users_collection.find(query_g2))
-    markup_g2 = get_group2_markup()
-    g2_count = 0
-
-    for user in users_g2:
-        p_date_str = user.get('purchase_date')
-        if not p_date_str:
-            continue
-        try:
-            p_date = datetime.strptime(p_date_str, '%Y-%m-%d').date()
-            if (today_dt - p_date).days >= 2:
-                enqueue_task(
-                    bot.send_photo,
-                    user['chat_id'],
-                    GROUP2_IMAGE_URL,
-                    caption=GROUP2_CAPTION,
-                    reply_markup=markup_g2,
-                    priority=3
-                )
-                g2_count += 1
-        except Exception as e:
-            print(f"Date parse error for user {user.get('chat_id')}: {e}")
-
-    print(f"Eligible users for Group 2 offer: {g2_count}")
-
-    # 3. Group 3 offer (3 days after G2)
-    query_g3 = {
-        'group2_link_sent': True,
-        'group3_link_sent': {'$ne': True},
-        'group3_reminder_disabled': {'$ne': True}
-    }
-    users_g3 = list(users_collection.find(query_g3))
-    markup_g3 = get_group3_markup()
-    g3_count = 0
-
-    for user in users_g3:
-        p2_date_str = user.get('group2_purchase_date')
-        if not p2_date_str:
-            continue
-        try:
-            p2_date = datetime.strptime(p2_date_str, '%Y-%m-%d').date()
-            if (today_dt - p2_date).days >= 3:
-                enqueue_task(
-                    bot.send_photo,
-                    user['chat_id'],
-                    GROUP3_IMAGE_URL,
-                    caption=GROUP3_CAPTION,
-                    reply_markup=markup_g3,
-                    priority=3
-                )
-                g3_count += 1
-        except Exception as e:
-            print(f"Date parse error for Group 3 user {user.get('chat_id')}: {e}")
-
-    print(f"Eligible users for Group 3 offer: {g3_count}")
 
 scheduler = BackgroundScheduler(timezone=ist)
 scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
@@ -443,7 +285,7 @@ def test_handler(message):
         return
     print("Test command received")
     send_daily_notification()
-    enqueue_task(bot.reply_to, message, "Test notification queued (Group 1, Group 2 & Group 3)!", priority=2)
+    enqueue_task(bot.reply_to, message, "Test notification queued (Group 1)!", priority=2)
 
 @bot.message_handler(commands=['friend_referral'])
 def friend_referral_admin_handler(message):
@@ -456,16 +298,12 @@ def friend_referral_admin_handler(message):
     f_id = str(FRIEND_CHAT_ID)
     f_starts = users_collection.count_documents({'referrer_id': f_id})
     f_g1 = users_collection.count_documents({'referrer_id': f_id, 'link_sent': True})
-    f_g2 = users_collection.count_documents({'referrer_id': f_id, 'group2_link_sent': True})
-    f_g3 = users_collection.count_documents({'referrer_id': f_id, 'group3_link_sent': True})
 
     msg = (
         f"📊 Friend Referral Report:\n\n"
         f"🆔 Friend Chat ID: {f_id}\n"
         f"• Bot Starts: {f_starts}\n"
-        f"• Group 1 Buyers: {f_g1}\n"
-        f"• Group 2 Buyers: {f_g2}\n"
-        f"• Group 3 Buyers: {f_g3}"
+        f"• Group 1 Buyers: {f_g1}"
     )
     enqueue_task(bot.reply_to, message, msg, priority=2)
 
@@ -478,8 +316,6 @@ def stats_handler(message):
 
     starts_lines = []
     g1_lines = []
-    g2_lines = []
-    g3_lines = []
 
     for i in range(5):
         d = today_dt - timedelta(days=i)
@@ -487,8 +323,6 @@ def stats_handler(message):
 
         starts = users_collection.count_documents({'start_date': d_str})
         g1_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': d_str})
-        g2_sales = users_collection.count_documents({'group2_link_sent': True, 'group2_purchase_date': d_str})
-        g3_sales = users_collection.count_documents({'group3_link_sent': True, 'group3_purchase_date': d_str})
 
         if i == 0:
             label = f"Today ({d_str})"
@@ -499,13 +333,9 @@ def stats_handler(message):
 
         starts_lines.append(f"✅ {label}: {starts}")
         g1_lines.append(f"✅ {label}: {g1_sales}")
-        g2_lines.append(f"✅ {label}: {g2_sales}")
-        g3_lines.append(f"✅ {label}: {g3_sales}")
 
     total_starts = users_collection.count_documents({})
     total_g1_sales = users_collection.count_documents({'link_sent': True})
-    total_g2_sales = users_collection.count_documents({'group2_link_sent': True})
-    total_g3_sales = users_collection.count_documents({'group3_link_sent': True})
 
     stats_msg = (
         f"📊 Bot & Sales Report:\n\n"
@@ -514,13 +344,7 @@ def stats_handler(message):
         f"\n🏆 Total Starts: {total_starts}\n\n"
         f"🛒 GROUP 1 SALES:\n"
         + "\n".join(g1_lines) +
-        f"\n🏆 Total Group 1 Buyers: {total_g1_sales}\n\n"
-        f"🔥 GROUP 2 SALES:\n"
-        + "\n".join(g2_lines) +
-        f"\n🏆 Total Group 2 Buyers: {total_g2_sales}\n\n"
-        f"💎 GROUP 3 SALES:\n"
-        + "\n".join(g3_lines) +
-        f"\n🏆 Total Group 3 Buyers: {total_g3_sales}"
+        f"\n🏆 Total Group 1 Buyers: {total_g1_sales}"
     )
 
     enqueue_task(bot.reply_to, message, stats_msg, priority=2)
@@ -557,7 +381,7 @@ def start_handler(message):
         "👉 டெமோ வீடியோக்களைப் பார்க்க, 'Demo Video🎥' பட்டனை கிளிக் செய்யவும்.\n"
         "👉 என்னிடம் நேரடியாகப் பேச விரும்பினால், 'Message Admin 💬' பட்டனை கிளிக் செய்யவும்."
     )
-    
+
     enqueue_task(
         bot.send_photo,
         message.chat.id,
@@ -617,7 +441,7 @@ def send_qr_code(chat_id, price):
     bio.name = 'qr_code.png'
     img.save(bio, 'PNG')
     bio.seek(0)
-    
+
     caption = (
         f"💳 Complete Your Payment. ₹-{price}\n"
         f"UPI ID: {UPI_ID}\n\n"
@@ -662,14 +486,6 @@ def handle_buy_now_stage(call, stage, price):
 def handle_buy_now(call):
     handle_buy_now_stage(call, 'group1', GROUP1_PRICE)
 
-@bot.callback_query_handler(func=lambda call: call.data == "buy_now_group2")
-def handle_buy_now_group2(call):
-    handle_buy_now_stage(call, 'group2', GROUP2_PRICE)
-
-@bot.callback_query_handler(func=lambda call: call.data == "buy_now_group3")
-def handle_buy_now_group3(call):
-    handle_buy_now_stage(call, 'group3', GROUP3_PRICE)
-
 @bot.callback_query_handler(func=lambda call: call.data == "disable_reminder")
 def handle_disable_reminder(call):
     chat_id_str = str(call.message.chat.id)
@@ -687,46 +503,6 @@ def handle_disable_reminder(call):
         bot.send_message,
         call.message.chat.id,
         "🔕 தினசரி ரிமைண்டர்கள் நிறுத்தப்பட்டுள்ளன.\n(Daily reminders have been turned off.)",
-        priority=2
-    )
-
-@bot.callback_query_handler(func=lambda call: call.data == "stop_group2_notif")
-def handle_stop_group2_notif(call):
-    chat_id_str = str(call.message.chat.id)
-    users_collection.update_one(
-        {'_id': chat_id_str},
-        {'$set': {'group2_reminder_disabled': True}},
-        upsert=True
-    )
-    try:
-        bot.answer_callback_query(call.id, "Group 2 notifications turned off!", show_alert=True)
-    except Exception:
-        pass
-
-    enqueue_task(
-        bot.send_message,
-        call.message.chat.id,
-        "🔕 குரூப் 2 அறிவிப்புகள் நிறுத்தப்பட்டுள்ளன.\n(Group 2 notifications have been turned off.)",
-        priority=2
-    )
-
-@bot.callback_query_handler(func=lambda call: call.data == "stop_group3_notif")
-def handle_stop_group3_notif(call):
-    chat_id_str = str(call.message.chat.id)
-    users_collection.update_one(
-        {'_id': chat_id_str},
-        {'$set': {'group3_reminder_disabled': True}},
-        upsert=True
-    )
-    try:
-        bot.answer_callback_query(call.id, "Group 3 notifications turned off!", show_alert=True)
-    except Exception:
-        pass
-
-    enqueue_task(
-        bot.send_message,
-        call.message.chat.id,
-        "🔕 குரூப் 3 அறிவிப்புகள் நிறுத்தப்பட்டுள்ளன.\n(Group 3 notifications have been turned off.)",
         priority=2
     )
 
@@ -812,12 +588,7 @@ def handle_admin_decision(call):
                 f"Please resend the original payment screenshot.\n\n"
                 f"⚠️ You have {remaining} attempt(s) remaining (Total {MAX_SCREENSHOT_ATTEMPTS} attempts)."
             )
-            enqueue_task(
-                bot.send_message,
-                user_id,
-                reject_msg,
-                priority=1
-            )
+            enqueue_task(bot.send_message, user_id, reject_msg, priority=1)
             status_label = f"❌ REJECTED (Attempt {new_count}/{MAX_SCREENSHOT_ATTEMPTS})"
         else:
             users_collection.update_one(
@@ -873,9 +644,7 @@ def handle_photo(message):
 
     stage = user_check.get('payment_stage', 'group1')
 
-    if (stage == 'group1' and user_check.get('link_sent')) or \
-       (stage == 'group2' and user_check.get('group2_link_sent')) or \
-       (stage == 'group3' and user_check.get('group3_link_sent')):
+    if stage == 'group1' and user_check.get('link_sent'):
         users_collection.update_one({'_id': chat_id_str}, {'$set': {'payment_started': False}})
         return
 
@@ -903,12 +672,7 @@ def handle_photo(message):
     else:
         source_label = "Direct (Organic)"
 
-    if stage == 'group3':
-        group_label = "Group 3"
-    elif stage == 'group2':
-        group_label = "Group 2"
-    else:
-        group_label = "Group 1"
+    group_label = "Group 1"
 
     attempt_num = rejections + 1
     enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 10 minutes.", priority=1)
