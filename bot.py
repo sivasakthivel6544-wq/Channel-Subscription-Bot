@@ -45,6 +45,15 @@ DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/im
 DAILY_CAPTION = "📌 Don't miss out—unlock your premium access now."
 GROUP1_PRICE = os.getenv('GROUP1_PRICE', '299')
 
+# Daily Videos Group (for Group 1 buyers only, at 9:00 PM IST)
+DAILY_VIDEOS_IMAGE_URL = os.getenv('DAILY_VIDEOS_IMAGE_URL', DAILY_IMAGE_URL)
+DAILY_VIDEOS_CAPTION = os.getenv('DAILY_VIDEOS_CAPTION', "🎬 Today's videos are live! Tap Join Now below.")
+DAILY_VIDEOS_BOT_ID = (os.getenv('DAILY_VIDEOS_BOT_ID') or '').strip()  # e.g. YourDailyBotUsername (without @)
+DAILY_VIDEOS_JOIN_URL = (
+    os.getenv('DAILY_VIDEOS_JOIN_URL')
+    or (f"https://t.me/{DAILY_VIDEOS_BOT_ID}" if DAILY_VIDEOS_BOT_ID else WEBSITE_URL)
+)
+
 # ==========================================
 # FRIEND REFERRAL SETTINGS
 # ==========================================
@@ -54,9 +63,20 @@ AUTO_APPROVE_SECONDS = 600  # 10 minutes
 
 # MONGO DB SETUP
 MONGO_URI = os.getenv('MONGO_URI')
+if not BOT_TOKEN or not MONGO_URI:
+    raise RuntimeError("BOT_TOKEN and MONGO_URI must be set in environment variables.")
+
 client = MongoClient(MONGO_URI)
 db = client['bot_database']
 users_collection = db['users']
+
+# Indexes for fast queries
+users_collection.create_index('start_date')
+users_collection.create_index('purchase_date')
+users_collection.create_index('referrer_id')
+users_collection.create_index([('pending_submission_id', 1), ('auto_approve_at', 1)])
+users_collection.create_index([('link_sent', 1), ('reminder_disabled', 1), ('blocked', 1)])
+users_collection.create_index([('link_sent', 1), ('buyers_reminder_disabled', 1), ('blocked', 1)])
 
 ist = pytz.timezone('Asia/Kolkata')
 bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
@@ -74,7 +94,7 @@ _counter = itertools.count()
 MIN_INTERVAL = 1.0 / 25.0  # 0.04s per message (Max 25 msg/sec)
 
 def queue_worker():
-    """ஒட்டுமொத்த பாட்டுக்கும் நொடிக்கு 25 மெசேஜ் வரம்புடன் முன்னுரிமை அடிப்படையில் அனுப்பும்"""
+    """Global priority queue with 25 msg/sec rate limit."""
     last_sent_time = 0.0
     while True:
         priority, count, func, args, kwargs = send_queue.get()
@@ -88,7 +108,13 @@ def queue_worker():
             last_sent_time = time.time()
         except ApiTelegramException as e:
             if e.error_code == 403:
-                print("[BLOCKED 403] User blocked the bot. Skipping.")
+                target_chat_id = kwargs.get('chat_id') or (args[0] if args else None)
+                if target_chat_id is not None:
+                    users_collection.update_one(
+                        {'_id': str(target_chat_id)},
+                        {'$set': {'blocked': True}}
+                    )
+                print("[BLOCKED 403] User blocked the bot. Marked as blocked.")
             else:
                 print(f"[Telegram API Error {e.error_code}]: {e.description}")
         except Exception as e:
@@ -100,7 +126,7 @@ def enqueue_task(func, *args, priority=2, **kwargs):
     """
     priority=1 : High (Start, Buy Now, Payment Screenshot & Links)
     priority=2 : Normal (Stats, Admin Alerts, Settings)
-    priority=3 : Low (Daily Broadcast Reminders)
+    priority=3 : Low (Daily Broadcast Reminders / Daily Videos)
     """
     send_queue.put((priority, next(_counter), func, args, kwargs))
 
@@ -115,12 +141,19 @@ def save_user(chat_id, referrer_id=None):
     existing = users_collection.find_one({'_id': chat_id_str})
 
     if not existing:
-        is_friend_ref = bool(FRIEND_CHAT_ID and referrer_id and str(referrer_id) == str(FRIEND_CHAT_ID) and str(referrer_id) != chat_id_str)
+        is_friend_ref = bool(
+            FRIEND_CHAT_ID
+            and referrer_id
+            and str(referrer_id) == str(FRIEND_CHAT_ID)
+            and str(referrer_id) != chat_id_str
+        )
         doc = {
             '_id': chat_id_str,
             'chat_id': chat_id_str,
             'link_sent': False,
+            'blocked': False,
             'reminder_disabled': False,
+            'buyers_reminder_disabled': False,
             'payment_stage': 'group1',
             'payment_started': False,
             'pending_submission_id': None,
@@ -160,6 +193,12 @@ def get_reminder_markup():
     markup.add(InlineKeyboardButton("🔕 Turn Off Reminders", callback_data="disable_reminder"))
     return markup
 
+def get_daily_videos_markup():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("🚀 Join Now", url=DAILY_VIDEOS_JOIN_URL))
+    markup.add(InlineKeyboardButton("🔕 Stop Notification", callback_data="disable_buyers_reminder"))
+    return markup
+
 def get_admin_approval_markup(user_id, stage):
     markup = InlineKeyboardMarkup()
     markup.add(
@@ -195,7 +234,9 @@ def approve_and_send_link(user_id, stage, status_prefix="✅ APPROVED"):
                 'admin_caption': None
             },
             '$setOnInsert': {
-                'reminder_disabled': False
+                'reminder_disabled': False,
+                'buyers_reminder_disabled': False,
+                'blocked': False
             }
         },
         upsert=True
@@ -245,15 +286,15 @@ def check_pending_timers():
             )
 
 # ==========================================
-# DAILY NOTIFICATION JOB
+# DAILY NOTIFICATION JOBS
 # ==========================================
 def send_daily_notification():
-    print("Daily job started")
+    print("Daily job started (Non-buyers reminder)")
 
-    # Group 1 reminder (only users who haven't bought Group 1)
     query_g1 = {
         'link_sent': {'$ne': True},
-        'reminder_disabled': {'$ne': True}
+        'reminder_disabled': {'$ne': True},
+        'blocked': {'$ne': True}
     }
     users_g1 = list(users_collection.find(query_g1))
     print(f"Eligible users for Group 1 reminder: {len(users_g1)}")
@@ -271,8 +312,35 @@ def send_daily_notification():
             priority=3
         )
 
+def send_daily_videos_notification():
+    """Sends daily videos group notification ONLY to Group 1 buyers at 9:00 PM IST."""
+    print("Daily videos job started (Group 1 buyers)")
+
+    query_buyers = {
+        'link_sent': True,
+        'buyers_reminder_disabled': {'$ne': True},
+        'blocked': {'$ne': True}
+    }
+    buyers = list(users_collection.find(query_buyers))
+    print(f"Eligible Group 1 buyers for daily videos notification: {len(buyers)}")
+
+    markup_videos = get_daily_videos_markup()
+    for buyer in buyers:
+        chat_id = buyer.get('chat_id') or buyer.get('_id')
+        if FRIEND_CHAT_ID and str(chat_id) == str(FRIEND_CHAT_ID):
+            continue
+        enqueue_task(
+            bot.send_photo,
+            chat_id,
+            DAILY_VIDEOS_IMAGE_URL,
+            caption=DAILY_VIDEOS_CAPTION,
+            reply_markup=markup_videos,
+            priority=3
+        )
+
 scheduler = BackgroundScheduler(timezone=ist)
-scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
+scheduler.add_job(send_daily_videos_notification, 'cron', hour=21, minute=0)   # 9:00 PM IST - Group 1 buyers
+scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)          # 9:30 PM IST - Non-buyers
 scheduler.add_job(check_pending_timers, 'interval', minutes=1)
 scheduler.start()
 
@@ -285,7 +353,15 @@ def test_handler(message):
         return
     print("Test command received")
     send_daily_notification()
-    enqueue_task(bot.reply_to, message, "Test notification queued (Group 1)!", priority=2)
+    enqueue_task(bot.reply_to, message, "Test notification queued (Group 1 reminders)!", priority=2)
+
+@bot.message_handler(commands=['test_videos'])
+def test_videos_handler(message):
+    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
+        return
+    print("Test videos command received")
+    send_daily_videos_notification()
+    enqueue_task(bot.reply_to, message, "Test daily videos notification queued (Group 1 buyers)!", priority=2)
 
 @bot.message_handler(commands=['friend_referral'])
 def friend_referral_admin_handler(message):
@@ -313,7 +389,6 @@ def stats_handler(message):
         return
 
     today_dt = datetime.now(ist)
-
     starts_lines = []
     g1_lines = []
 
@@ -353,7 +428,6 @@ def stats_handler(message):
 def start_handler(message):
     chat_id_str = str(message.chat.id)
 
-    # Special menu for FRIEND_CHAT_ID
     if FRIEND_CHAT_ID and chat_id_str == str(FRIEND_CHAT_ID):
         save_user(message.chat.id, referrer_id=None)
         enqueue_task(
@@ -435,7 +509,7 @@ def handle_friend_daily_report(call):
     enqueue_task(bot.send_message, call.message.chat.id, msg, priority=1)
 
 def send_qr_code(chat_id, price):
-    upi_link = f"upi://pay?pa={UPI_ID}"
+    upi_link = f"upi://pay?pa={UPI_ID}&pn={CONTACT_USERNAME}&am={price}&cu=INR"
     img = qrcode.make(upi_link)
     bio = io.BytesIO()
     bio.name = 'qr_code.png'
@@ -506,12 +580,36 @@ def handle_disable_reminder(call):
         priority=2
     )
 
+@bot.callback_query_handler(func=lambda call: call.data == "disable_buyers_reminder")
+def handle_disable_buyers_reminder(call):
+    chat_id_str = str(call.message.chat.id)
+    users_collection.update_one(
+        {'_id': chat_id_str},
+        {'$set': {'buyers_reminder_disabled': True}},
+        upsert=True
+    )
+    try:
+        bot.answer_callback_query(call.id, "Notifications turned off!", show_alert=True)
+    except Exception:
+        pass
+
+    enqueue_task(
+        bot.send_message,
+        call.message.chat.id,
+        "🔕 தினசரி வீடியோ அறிவிப்புகள் நிறுத்தப்பட்டுள்ளன.\n(Daily video notifications have been turned off.)",
+        priority=2
+    )
+
 # ==========================================
 # ADMIN APPROVE / REJECT HANDLERS
 # ==========================================
 @bot.callback_query_handler(func=lambda call: call.data.startswith("approve_") or call.data.startswith("reject_"))
 def handle_admin_decision(call):
     if ADMIN_CHAT_ID and str(call.message.chat.id) != str(ADMIN_CHAT_ID):
+        try:
+            bot.answer_callback_query(call.id, "Unauthorized", show_alert=True)
+        except Exception:
+            pass
         return
 
     parts = call.data.split("_", 2)
@@ -673,7 +771,6 @@ def handle_photo(message):
         source_label = "Direct (Organic)"
 
     group_label = "Group 1"
-
     attempt_num = rejections + 1
     enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 10 minutes.", priority=1)
 
