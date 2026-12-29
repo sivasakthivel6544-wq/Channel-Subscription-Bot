@@ -202,14 +202,10 @@ def get_daily_videos_markup():
 # NEW MARKUP: Payment apps selection
 def get_payment_method_markup():
     markup = InlineKeyboardMarkup()
-    markup.row(
-        InlineKeyboardButton("Google Pay", callback_data="pay_gpay"),
-        InlineKeyboardButton("PhonePe", callback_data="pay_phonepe")
-    )
-    markup.row(
-        InlineKeyboardButton("Paytm", callback_data="pay_paytm"),
-        InlineKeyboardButton("Other UPI APP", callback_data="pay_other")
-    )
+    markup.add(InlineKeyboardButton("Google Pay", callback_data="pay_gpay"))
+    markup.add(InlineKeyboardButton("PhonePe", callback_data="pay_phonepe"))
+    markup.add(InlineKeyboardButton("Paytm", callback_data="pay_paytm"))
+    markup.add(InlineKeyboardButton("Other UPI APP", callback_data="pay_other"))
     return markup
 
 def get_admin_approval_markup(user_id, stage):
