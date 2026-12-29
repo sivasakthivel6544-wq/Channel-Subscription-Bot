@@ -5,6 +5,7 @@ import uuid
 import queue
 import itertools
 from datetime import datetime, timedelta
+from urllib.parse import quote
 import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from telebot.apihelper import ApiTelegramException
@@ -34,6 +35,7 @@ def keep_alive():
 # ==========================================
 BOT_TOKEN = os.getenv('BOT_TOKEN')
 UPI_ID = os.getenv('UPI_ID', 'your_upi_id@upi')
+NEW_UPI_ID = os.getenv('NEW_UPI_ID', 'new_upi_id@upi') # New variable
 CONTACT_USERNAME = os.getenv('CONTACT_USERNAME', 'your_username')
 WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://yourwebsite.com')
 ADMIN_CHAT_ID = (os.getenv('ADMIN_CHAT_ID') or '').strip() or None
@@ -45,10 +47,13 @@ DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/im
 DAILY_CAPTION = "📌 Don't miss out—unlock your premium access now."
 GROUP1_PRICE = os.getenv('GROUP1_PRICE', '299')
 
+# Payment Methods Image
+PAYMENT_IMAGE_URL = os.getenv('PAYMENT_IMAGE_URL', 'https://via.placeholder.com/600x400/000000/FFFFFF?text=Payment+Methods')
+
 # Daily Videos Group (for Group 1 buyers only, at 9:00 PM IST)
 DAILY_VIDEOS_IMAGE_URL = os.getenv('DAILY_VIDEOS_IMAGE_URL', DAILY_IMAGE_URL)
 DAILY_VIDEOS_CAPTION = os.getenv('DAILY_VIDEOS_CAPTION', "🎬 Today's videos are live! Tap Join Now below.")
-DAILY_VIDEOS_BOT_ID = (os.getenv('DAILY_VIDEOS_BOT_ID') or '').strip()  # e.g. YourDailyBotUsername (without @)
+DAILY_VIDEOS_BOT_ID = (os.getenv('DAILY_VIDEOS_BOT_ID') or '').strip()
 DAILY_VIDEOS_JOIN_URL = (
     os.getenv('DAILY_VIDEOS_JOIN_URL')
     or (f"https://t.me/{DAILY_VIDEOS_BOT_ID}" if DAILY_VIDEOS_BOT_ID else WEBSITE_URL)
@@ -91,7 +96,7 @@ except Exception:
 # ==========================================
 send_queue = queue.PriorityQueue()
 _counter = itertools.count()
-MIN_INTERVAL = 1.0 / 25.0  # 0.04s per message (Max 25 msg/sec)
+MIN_INTERVAL = 1.0 / 25.0  # 0.04s per message
 
 def queue_worker():
     """Global priority queue with 25 msg/sec rate limit."""
@@ -123,11 +128,6 @@ def queue_worker():
             send_queue.task_done()
 
 def enqueue_task(func, *args, priority=2, **kwargs):
-    """
-    priority=1 : High (Start, Buy Now, Payment Screenshot & Links)
-    priority=2 : Normal (Stats, Admin Alerts, Settings)
-    priority=3 : Low (Daily Broadcast Reminders / Daily Videos)
-    """
     send_queue.put((priority, next(_counter), func, args, kwargs))
 
 Thread(target=queue_worker, daemon=True).start()
@@ -199,6 +199,19 @@ def get_daily_videos_markup():
     markup.add(InlineKeyboardButton("🔕 Stop Notification", callback_data="disable_buyers_reminder"))
     return markup
 
+# NEW MARKUP: Payment apps selection
+def get_payment_method_markup():
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton("Google Pay", callback_data="pay_gpay"),
+        InlineKeyboardButton("PhonePe", callback_data="pay_phonepe")
+    )
+    markup.row(
+        InlineKeyboardButton("Paytm", callback_data="pay_paytm"),
+        InlineKeyboardButton("Other UPI", callback_data="pay_other")
+    )
+    return markup
+
 def get_admin_approval_markup(user_id, stage):
     markup = InlineKeyboardMarkup()
     markup.add(
@@ -251,9 +264,7 @@ def approve_and_send_link(user_id, stage, status_prefix="✅ APPROVED"):
     return status_label
 
 def check_pending_timers():
-    """Runs every 1 minute to process 10-min auto-approvals safely across restarts."""
     now_ts = time.time()
-
     pending_users = list(users_collection.find({
         'pending_submission_id': {'$ne': None},
         'auto_approve_at': {'$ne': None, '$lte': now_ts}
@@ -289,16 +300,12 @@ def check_pending_timers():
 # DAILY NOTIFICATION JOBS
 # ==========================================
 def send_daily_notification():
-    print("Daily job started (Non-buyers reminder)")
-
     query_g1 = {
         'link_sent': {'$ne': True},
         'reminder_disabled': {'$ne': True},
         'blocked': {'$ne': True}
     }
     users_g1 = list(users_collection.find(query_g1))
-    print(f"Eligible users for Group 1 reminder: {len(users_g1)}")
-
     markup_g1 = get_reminder_markup()
     for user in users_g1:
         if FRIEND_CHAT_ID and str(user.get('chat_id')) == str(FRIEND_CHAT_ID):
@@ -313,17 +320,12 @@ def send_daily_notification():
         )
 
 def send_daily_videos_notification():
-    """Sends daily videos group notification ONLY to Group 1 buyers at 9:00 PM IST."""
-    print("Daily videos job started (Group 1 buyers)")
-
     query_buyers = {
         'link_sent': True,
         'buyers_reminder_disabled': {'$ne': True},
         'blocked': {'$ne': True}
     }
     buyers = list(users_collection.find(query_buyers))
-    print(f"Eligible Group 1 buyers for daily videos notification: {len(buyers)}")
-
     markup_videos = get_daily_videos_markup()
     for buyer in buyers:
         chat_id = buyer.get('chat_id') or buyer.get('_id')
@@ -338,92 +340,15 @@ def send_daily_videos_notification():
             priority=3
         )
 
-scheduler = BackgroundScheduler(timezone=ist)
-scheduler.add_job(send_daily_videos_notification, 'cron', hour=21, minute=0)   # 9:00 PM IST - Group 1 buyers
-scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)          # 9:30 PM IST - Non-buyers
+scheduler = BackgroundScheduler(timezone=ist, job_defaults={'misfire_grace_time': 600, 'coalesce': True})
+scheduler.add_job(send_daily_videos_notification, 'cron', hour=21, minute=0)
+scheduler.add_job(send_daily_notification, 'cron', hour=21, minute=30)
 scheduler.add_job(check_pending_timers, 'interval', minutes=1)
 scheduler.start()
 
 # ==========================================
 # COMMAND HANDLERS
 # ==========================================
-@bot.message_handler(commands=['test'])
-def test_handler(message):
-    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
-        return
-    print("Test command received")
-    send_daily_notification()
-    enqueue_task(bot.reply_to, message, "Test notification queued (Group 1 reminders)!", priority=2)
-
-@bot.message_handler(commands=['test_videos'])
-def test_videos_handler(message):
-    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
-        return
-    print("Test videos command received")
-    send_daily_videos_notification()
-    enqueue_task(bot.reply_to, message, "Test daily videos notification queued (Group 1 buyers)!", priority=2)
-
-@bot.message_handler(commands=['friend_referral'])
-def friend_referral_admin_handler(message):
-    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
-        return
-    if not FRIEND_CHAT_ID:
-        enqueue_task(bot.reply_to, message, "⚠️ FRIEND_CHAT_ID is not set in Render environment variables.", priority=2)
-        return
-
-    f_id = str(FRIEND_CHAT_ID)
-    f_starts = users_collection.count_documents({'referrer_id': f_id})
-    f_g1 = users_collection.count_documents({'referrer_id': f_id, 'link_sent': True})
-
-    msg = (
-        f"📊 Friend Referral Report:\n\n"
-        f"🆔 Friend Chat ID: {f_id}\n"
-        f"• Bot Starts: {f_starts}\n"
-        f"• Group 1 Buyers: {f_g1}"
-    )
-    enqueue_task(bot.reply_to, message, msg, priority=2)
-
-@bot.message_handler(commands=['stats'])
-def stats_handler(message):
-    if ADMIN_CHAT_ID and str(message.chat.id) != str(ADMIN_CHAT_ID):
-        return
-
-    today_dt = datetime.now(ist)
-    starts_lines = []
-    g1_lines = []
-
-    for i in range(5):
-        d = today_dt - timedelta(days=i)
-        d_str = d.strftime('%Y-%m-%d')
-
-        starts = users_collection.count_documents({'start_date': d_str})
-        g1_sales = users_collection.count_documents({'link_sent': True, 'purchase_date': d_str})
-
-        if i == 0:
-            label = f"Today ({d_str})"
-        elif i == 1:
-            label = f"Yesterday ({d_str})"
-        else:
-            label = d_str
-
-        starts_lines.append(f"✅ {label}: {starts}")
-        g1_lines.append(f"✅ {label}: {g1_sales}")
-
-    total_starts = users_collection.count_documents({})
-    total_g1_sales = users_collection.count_documents({'link_sent': True})
-
-    stats_msg = (
-        f"📊 Bot & Sales Report:\n\n"
-        f"📈 BOT STARTS:\n"
-        + "\n".join(starts_lines) +
-        f"\n🏆 Total Starts: {total_starts}\n\n"
-        f"🛒 GROUP 1 SALES:\n"
-        + "\n".join(g1_lines) +
-        f"\n🏆 Total Group 1 Buyers: {total_g1_sales}"
-    )
-
-    enqueue_task(bot.reply_to, message, stats_msg, priority=2)
-
 @bot.message_handler(commands=['start'])
 def start_handler(message):
     chat_id_str = str(message.chat.id)
@@ -508,17 +433,19 @@ def handle_friend_daily_report(call):
     )
     enqueue_task(bot.send_message, call.message.chat.id, msg, priority=1)
 
-def send_qr_code(chat_id, price):
-    upi_link = f"upi://pay?pa={UPI_ID}&pn={CONTACT_USERNAME}&am={price}&cu=INR"
+# Dynamic QR code generation with specific UPI ID
+def send_qr_code(chat_id, price, target_upi_id):
+    pn = quote(str(CONTACT_USERNAME or "Merchant"))
+    upi_link = f"upi://pay?pa={quote(str(target_upi_id))}&pn={pn}&am={quote(str(price))}&cu=INR"
     img = qrcode.make(upi_link)
     bio = io.BytesIO()
     bio.name = 'qr_code.png'
     img.save(bio, 'PNG')
-    bio.seek(0)
+    qr_bytes = bio.getvalue()
 
     caption = (
         f"💳 Complete Your Payment. ₹-{price}\n"
-        f"UPI ID: {UPI_ID}\n\n"
+        f"UPI ID: {target_upi_id}\n\n"
         f"📲 Scan the QR above with any UPI app (Paytm, GPay, PhonePe…)..\n\n"
         f"📱 On this same phone? Screenshot the QR → open your UPI app → Scan → upload from gallery.\n\n"
         f"✅ After Payment Send your payment screenshot — our system verifies it automatically and Send Group Links.\n"
@@ -528,13 +455,46 @@ def send_qr_code(chat_id, price):
         f"📱 இதே போனில் செய்கிறீர்கள் என்றால், ஸ்கிரீன்ஷாட் எடுத்து, உங்கள் UPI ஆப்பைத் திறந்து, ஸ்கேன் செய்து கேலரியில் இருந்து பதிவேற்றவும்.\n\n"
         f"✅ பணம் செலுத்திய பிறகு, அந்த ஸ்கிரீன்ஷாட்டை அனுப்பவும்; எங்கள் சிஸ்டம் அதைத் தானாகவே சரிபார்த்து, குழு இணைப்புகளை அனுப்பும்\n"
     )
-    enqueue_task(bot.send_photo, chat_id, bio, caption=caption, priority=1)
 
-def handle_buy_now_stage(call, stage, price):
+    def _send():
+        f = io.BytesIO(qr_bytes)
+        f.name = 'qr_code.png'
+        bot.send_photo(chat_id, f, caption=caption)
+
+    enqueue_task(_send, priority=1)
+
+# MODIFIED: Send payment options image with buttons
+@bot.callback_query_handler(func=lambda call: call.data == "buy_now")
+def handle_buy_now(call):
     try:
         bot.answer_callback_query(call.id)
     except Exception:
         pass
+    chat_id = call.message.chat.id
+    
+    caption_text = (
+        "Choose your preferred payment method below:\n"
+        "கீழே உள்ள பேமெண்ட் முறைகளில் ஒன்றைத் தேர்ந்தெடுக்கவும்:"
+    )
+    markup = get_payment_method_markup()
+    
+    enqueue_task(
+        bot.send_photo,
+        chat_id,
+        PAYMENT_IMAGE_URL,
+        caption=caption_text,
+        reply_markup=markup,
+        priority=1
+    )
+
+# NEW: Handle chosen payment method app
+@bot.callback_query_handler(func=lambda call: call.data.startswith("pay_"))
+def handle_payment_method_selection(call):
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+        
     chat_id_str = str(call.message.chat.id)
     user = users_collection.find_one({'_id': chat_id_str}) or {}
     rejections = user.get('rejection_count', 0)
@@ -549,16 +509,19 @@ def handle_buy_now_stage(call, stage, price):
         )
         return
 
+    # Select UPI ID based on button
+    if call.data == "pay_gpay":
+        selected_upi = UPI_ID
+    else:
+        selected_upi = NEW_UPI_ID
+
     users_collection.update_one(
         {'_id': chat_id_str},
-        {'$set': {'payment_stage': stage, 'payment_started': True}},
+        {'$set': {'payment_stage': 'group1', 'payment_started': True}},
         upsert=True
     )
-    send_qr_code(call.message.chat.id, price)
 
-@bot.callback_query_handler(func=lambda call: call.data == "buy_now")
-def handle_buy_now(call):
-    handle_buy_now_stage(call, 'group1', GROUP1_PRICE)
+    send_qr_code(call.message.chat.id, GROUP1_PRICE, selected_upi)
 
 @bot.callback_query_handler(func=lambda call: call.data == "disable_reminder")
 def handle_disable_reminder(call):
@@ -772,7 +735,7 @@ def handle_photo(message):
 
     group_label = "Group 1"
     attempt_num = rejections + 1
-    enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 10 minutes.", priority=1)
+    enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 13 minutes.", priority=1)
 
     if ADMIN_CHAT_ID:
         username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
