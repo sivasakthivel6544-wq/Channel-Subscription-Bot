@@ -35,7 +35,7 @@ def keep_alive():
 # ==========================================
 BOT_TOKEN = os.getenv('BOT_TOKEN')
 UPI_ID = os.getenv('UPI_ID', 'your_upi_id@upi')
-NEW_UPI_ID = os.getenv('NEW_UPI_ID', 'new_upi_id@upi') # New variable
+NEW_UPI_ID = os.getenv('NEW_UPI_ID', 'new_upi_id@upi')
 CONTACT_USERNAME = os.getenv('CONTACT_USERNAME', 'your_username')
 WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://yourwebsite.com')
 ADMIN_CHAT_ID = (os.getenv('ADMIN_CHAT_ID') or '').strip() or None
@@ -45,7 +45,12 @@ FRIEND_CHAT_ID = (os.getenv('FRIEND_CHAT_ID') or '').strip() or None
 BOOK_DOWNLOAD_LINK = os.getenv('BOOK_DOWNLOAD_LINK', 'https://yourgroup1link.com')
 DAILY_IMAGE_URL = os.getenv('DAILY_IMAGE_URL', 'https://yourwordpresssite.com/image.jpg')
 DAILY_CAPTION = "📌 Don't miss out—unlock your premium access now."
-GROUP1_PRICE = os.getenv('GROUP1_PRICE', '299')
+GROUP1_PRICE_RAW = (os.getenv('GROUP1_PRICE') or '299').strip()
+try:
+    GROUP1_PRICE_NUM = int(float(GROUP1_PRICE_RAW))
+except ValueError:
+    GROUP1_PRICE_NUM = 299
+GROUP1_PRICE = str(GROUP1_PRICE_NUM)
 
 # Payment Methods Image
 PAYMENT_IMAGE_URL = os.getenv('PAYMENT_IMAGE_URL', 'https://via.placeholder.com/600x400/000000/FFFFFF?text=Payment+Methods')
@@ -98,6 +103,18 @@ send_queue = queue.PriorityQueue()
 _counter = itertools.count()
 MIN_INTERVAL = 1.0 / 25.0  # 0.04s per message
 
+def _extract_chat_id(func, args, kwargs):
+    if 'chat_id' in kwargs and kwargs['chat_id'] is not None:
+        return str(kwargs['chat_id'])
+    if func == bot.reply_to and args:
+        msg = args[0]
+        return str(getattr(getattr(msg, 'chat', None), 'id', '')) or None
+    if args:
+        first = args[0]
+        if isinstance(first, (str, int)):
+            return str(first)
+    return None
+
 def queue_worker():
     """Global priority queue with 25 msg/sec rate limit."""
     last_sent_time = 0.0
@@ -113,10 +130,10 @@ def queue_worker():
             last_sent_time = time.time()
         except ApiTelegramException as e:
             if e.error_code == 403:
-                target_chat_id = kwargs.get('chat_id') or (args[0] if args else None)
-                if target_chat_id is not None:
+                target_chat_id = _extract_chat_id(func, args, kwargs)
+                if target_chat_id:
                     users_collection.update_one(
-                        {'_id': str(target_chat_id)},
+                        {'_id': target_chat_id},
                         {'$set': {'blocked': True}}
                     )
                 print("[BLOCKED 403] User blocked the bot. Marked as blocked.")
@@ -155,9 +172,11 @@ def save_user(chat_id, referrer_id=None):
             'reminder_disabled': False,
             'buyers_reminder_disabled': False,
             'payment_stage': 'group1',
+            'payment_method': None,
             'payment_started': False,
             'pending_submission_id': None,
             'auto_approve_at': None,
+            'submitted_at': None,
             'admin_msg_id': None,
             'admin_caption': None,
             'rejection_count': 0,
@@ -171,6 +190,16 @@ def save_user(chat_id, referrer_id=None):
                 {'_id': str(FRIEND_CHAT_ID)},
                 {'$inc': {'total_referrals': 1}}
             )
+
+def _day_label(index, date_str):
+    if index == 0:
+        return f"Today ({date_str})"
+    if index == 1:
+        return f"Yesterday ({date_str})"
+    return date_str
+
+def _is_admin(chat_id):
+    return bool(ADMIN_CHAT_ID and str(chat_id) == str(ADMIN_CHAT_ID))
 
 # MARKUPS
 def get_main_markup():
@@ -199,7 +228,6 @@ def get_daily_videos_markup():
     markup.add(InlineKeyboardButton("🔕 Stop Notification", callback_data="disable_buyers_reminder"))
     return markup
 
-# NEW MARKUP: Payment apps selection
 def get_payment_method_markup():
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("Google Pay", callback_data="pay_gpay"))
@@ -239,6 +267,7 @@ def approve_and_send_link(user_id, stage, status_prefix="✅ APPROVED"):
                 'rejection_count': 0,
                 'pending_submission_id': None,
                 'auto_approve_at': None,
+                'submitted_at': None,
                 'admin_msg_id': None,
                 'admin_caption': None
             },
@@ -272,10 +301,15 @@ def check_pending_timers():
         stage = user.get('payment_stage', 'group1')
         admin_msg_id = user.get('admin_msg_id')
         old_caption = user.get('admin_caption') or ''
+        submitted_at = user.get('submitted_at') or 0
+
+        # Give extra grace if the admin message hasn't been posted yet
+        if admin_msg_id is None and (now_ts - submitted_at) < 120:
+            continue
 
         locked = users_collection.find_one_and_update(
             {'_id': user_id, 'pending_submission_id': sub_id},
-            {'$set': {'pending_submission_id': None, 'auto_approve_at': None}}
+            {'$set': {'pending_submission_id': None, 'auto_approve_at': None, 'submitted_at': None}}
         )
         if not locked:
             continue
@@ -386,6 +420,83 @@ def start_handler(message):
         priority=1
     )
 
+@bot.message_handler(commands=['stats'])
+def stats_handler(message):
+    chat_id_str = str(message.chat.id)
+    if ADMIN_CHAT_ID and chat_id_str != str(ADMIN_CHAT_ID):
+        return
+
+    today_dt = datetime.now(ist)
+    dates = [(today_dt - timedelta(days=i)).strftime('%Y-%m-%d') for i in range(5)]
+
+    total_starts = users_collection.count_documents({})
+    total_buyers = users_collection.count_documents({'link_sent': True})
+    total_income = total_buyers * GROUP1_PRICE_NUM
+
+    start_lines = []
+    buyer_lines = []
+    income_lines = []
+
+    for i, d_str in enumerate(dates):
+        label = _day_label(i, d_str)
+        starts_cnt = users_collection.count_documents({'start_date': d_str})
+        buyers_cnt = users_collection.count_documents({'link_sent': True, 'purchase_date': d_str})
+        income_cnt = buyers_cnt * GROUP1_PRICE_NUM
+
+        start_lines.append(f"• {label}: {starts_cnt}")
+        buyer_lines.append(f"• {label}: {buyers_cnt}")
+        income_lines.append(f"• {label}: ₹{income_cnt} ({buyers_cnt} × ₹{GROUP1_PRICE_NUM})")
+
+    msg = (
+        f"📈 Bot Stats\n\n"
+        f"👥 Total Bot Starts: {total_starts}\n"
+        + "\n".join(start_lines)
+        + f"\n\n🛒 Total Buyers: {total_buyers}\n"
+        + "\n".join(buyer_lines)
+        + f"\n\n💰 Total Income: ₹{total_income}\n"
+        + "\n".join(income_lines)
+    )
+    enqueue_task(bot.send_message, message.chat.id, msg, priority=1)
+
+@bot.message_handler(commands=['friend'])
+def friend_stats_handler(message):
+    chat_id_str = str(message.chat.id)
+    allowed_friend = bool(FRIEND_CHAT_ID and chat_id_str == str(FRIEND_CHAT_ID))
+    if not (_is_admin(chat_id_str) or allowed_friend):
+        return
+
+    if not FRIEND_CHAT_ID:
+        enqueue_task(bot.send_message, message.chat.id, "⚠️ FRIEND_CHAT_ID is not configured.", priority=1)
+        return
+
+    friend_id = str(FRIEND_CHAT_ID)
+    today_dt = datetime.now(ist)
+    dates = [(today_dt - timedelta(days=i)).strftime('%Y-%m-%d') for i in range(5)]
+
+    total_ref_starts = users_collection.count_documents({'referrer_id': friend_id})
+    total_ref_buyers = users_collection.count_documents({'referrer_id': friend_id, 'link_sent': True})
+    total_commission = total_ref_buyers * FRIEND_COMMISSION_PER_G1
+
+    lines = []
+    for i, d_str in enumerate(dates):
+        label = _day_label(i, d_str)
+        starts_cnt = users_collection.count_documents({'referrer_id': friend_id, 'start_date': d_str})
+        buyers_cnt = users_collection.count_documents({
+            'referrer_id': friend_id,
+            'link_sent': True,
+            'purchase_date': d_str
+        })
+        lines.append(f"• {label}: {starts_cnt} starts | {buyers_cnt} buyers")
+
+    msg = (
+        f"🤝 Friend Referral Stats (Last 5 Days)\n\n"
+        + "\n".join(lines)
+        + f"\n\n👥 Total Ref Starts: {total_ref_starts}"
+        + f"\n🛒 Total Ref Buyers: {total_ref_buyers}"
+        + f"\n💸 Total Commission: ₹{total_commission}"
+    )
+    enqueue_task(bot.send_message, message.chat.id, msg, priority=1)
+
 # ==========================================
 # CALLBACK HANDLERS (QR & BUTTONS)
 # ==========================================
@@ -408,13 +519,7 @@ def handle_friend_daily_report(call):
             'purchase_date': d_str
         })
         income = g1_count * FRIEND_COMMISSION_PER_G1
-        if i == 0:
-            label = f"Today ({d_str})"
-        elif i == 1:
-            label = f"Yesterday ({d_str})"
-        else:
-            label = d_str
-        lines.append(f"• {label}: ₹{income}")
+        lines.append(f"• {_day_label(i, d_str)}: ₹{income}")
 
     total_g1_all_time = users_collection.count_documents({
         'referrer_id': chat_id_str,
@@ -429,7 +534,6 @@ def handle_friend_daily_report(call):
     )
     enqueue_task(bot.send_message, call.message.chat.id, msg, priority=1)
 
-# Dynamic QR code generation with specific UPI ID
 def send_qr_code(chat_id, price, target_upi_id):
     pn = quote(str(CONTACT_USERNAME or "Merchant"))
     upi_link = f"upi://pay?pa={quote(str(target_upi_id))}&pn={pn}&am={quote(str(price))}&cu=INR"
@@ -459,7 +563,6 @@ def send_qr_code(chat_id, price, target_upi_id):
 
     enqueue_task(_send, priority=1)
 
-# MODIFIED: Send payment options image with buttons
 @bot.callback_query_handler(func=lambda call: call.data == "buy_now")
 def handle_buy_now(call):
     try:
@@ -467,13 +570,22 @@ def handle_buy_now(call):
     except Exception:
         pass
     chat_id = call.message.chat.id
-    
+    user = users_collection.find_one({'_id': str(chat_id)}) or {}
+    if user.get('link_sent'):
+        enqueue_task(
+            bot.send_message,
+            chat_id,
+            f"✅ You already have Group 1 access:\n{BOOK_DOWNLOAD_LINK}",
+            priority=1
+        )
+        return
+
     caption_text = (
         "Choose your preferred payment method below:\n"
         "கீழே உள்ள பேமெண்ட் முறைகளில் ஒன்றைத் தேர்ந்தெடுக்கவும்:"
     )
     markup = get_payment_method_markup()
-    
+
     enqueue_task(
         bot.send_photo,
         chat_id,
@@ -483,18 +595,25 @@ def handle_buy_now(call):
         priority=1
     )
 
-# NEW: Handle chosen payment method app
 @bot.callback_query_handler(func=lambda call: call.data.startswith("pay_"))
 def handle_payment_method_selection(call):
     try:
         bot.answer_callback_query(call.id)
     except Exception:
         pass
-        
+
     chat_id_str = str(call.message.chat.id)
     user = users_collection.find_one({'_id': chat_id_str}) or {}
-    rejections = user.get('rejection_count', 0)
+    if user.get('link_sent'):
+        enqueue_task(
+            bot.send_message,
+            call.message.chat.id,
+            f"✅ You already have Group 1 access:\n{BOOK_DOWNLOAD_LINK}",
+            priority=1
+        )
+        return
 
+    rejections = user.get('rejection_count', 0)
     if rejections >= MAX_SCREENSHOT_ATTEMPTS:
         enqueue_task(
             bot.send_message,
@@ -505,15 +624,17 @@ def handle_payment_method_selection(call):
         )
         return
 
-    # Select UPI ID based on button
-    if call.data == "pay_gpay":
-        selected_upi = UPI_ID
-    else:
-        selected_upi = NEW_UPI_ID
+    method_map = {
+        "pay_gpay": ("gpay", UPI_ID),
+        "pay_phonepe": ("phonepe", NEW_UPI_ID),
+        "pay_paytm": ("paytm", NEW_UPI_ID),
+        "pay_other": ("other", NEW_UPI_ID),
+    }
+    payment_method, selected_upi = method_map.get(call.data, ("other", NEW_UPI_ID))
 
     users_collection.update_one(
         {'_id': chat_id_str},
-        {'$set': {'payment_stage': 'group1', 'payment_started': True}},
+        {'$set': {'payment_stage': 'group1', 'payment_method': payment_method, 'payment_started': True}},
         upsert=True
     )
 
@@ -580,7 +701,7 @@ def handle_admin_decision(call):
     if action == "approve":
         locked = users_collection.find_one_and_update(
             {'_id': user_id, 'pending_submission_id': {'$ne': None}},
-            {'$set': {'pending_submission_id': None, 'auto_approve_at': None}}
+            {'$set': {'pending_submission_id': None, 'auto_approve_at': None, 'submitted_at': None}}
         )
         if not locked:
             try:
@@ -614,6 +735,7 @@ def handle_admin_decision(call):
                 '$set': {
                     'pending_submission_id': None,
                     'auto_approve_at': None,
+                    'submitted_at': None,
                     'admin_msg_id': None,
                     'admin_caption': None
                 }
@@ -706,7 +828,8 @@ def handle_photo(message):
         return
 
     submission_id = str(uuid.uuid4())
-    auto_approve_at = time.time() + AUTO_APPROVE_SECONDS
+    now_ts = time.time()
+    auto_approve_at = now_ts + AUTO_APPROVE_SECONDS
 
     user = users_collection.find_one_and_update(
         {'_id': chat_id_str, 'payment_started': True},
@@ -714,7 +837,8 @@ def handle_photo(message):
             '$set': {
                 'payment_started': False,
                 'pending_submission_id': submission_id,
-                'auto_approve_at': auto_approve_at
+                'auto_approve_at': auto_approve_at,
+                'submitted_at': now_ts
             }
         }
     )
@@ -729,6 +853,7 @@ def handle_photo(message):
     else:
         source_label = "Direct (Organic)"
 
+    method_label = user.get('payment_method') or 'unknown'
     group_label = "Group 1"
     attempt_num = rejections + 1
     enqueue_task(bot.reply_to, message, "Verifying screenshot. Up to 13 minutes.", priority=1)
@@ -737,6 +862,7 @@ def handle_photo(message):
         username = f"@{message.from_user.username}" if message.from_user.username else "No Username"
         admin_caption = (
             f"📌 Source: {source_label}\n"
+            f"💳 Method: {method_label}\n"
             f"🛒 Group: {group_label}\n"
             f"🔢 Attempt: {attempt_num}/{MAX_SCREENSHOT_ATTEMPTS}\n\n"
             f"🆔 User ID: {chat_id_str}\n"
