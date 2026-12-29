@@ -208,7 +208,7 @@ def get_payment_method_markup():
     )
     markup.row(
         InlineKeyboardButton("Paytm", callback_data="pay_paytm"),
-        InlineKeyboardButton("Other UPI", callback_data="pay_other")
+        InlineKeyboardButton("Other UPI APP", callback_data="pay_other")
     )
     return markup
 
